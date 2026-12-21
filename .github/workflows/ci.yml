@@ -1,0 +1,75 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  unit-and-integration:
+    name: Go tests (race detector, real Postgres)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18.7-alpine
+        env:
+          POSTGRES_PASSWORD: ci-only
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 3s --health-retries 20
+    env:
+      TEST_PG_ADMIN_URL: postgres://postgres:ci-only@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
+      - name: go vet
+        run: go vet ./...
+      - name: tests
+        run: go test -race -count=1 ./...
+
+  contract:
+    name: API and event contracts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npx -y @redocly/cli@latest lint docs/api/openapi.yaml
+      - run: npx -y @asyncapi/cli@latest validate docs/events/asyncapi.yaml
+
+  end-to-end:
+    name: Full stack + conformance + chaos
+    runs-on: ubuntu-latest
+    needs: unit-and-integration
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure a throwaway .env
+        run: sed "s/CHANGE_ME_[A-Za-z0-9_]*/ci_$(openssl rand -hex 16)/g" .env.example > .env
+      - name: Start the stack
+        run: |
+          docker compose up -d --build
+          for i in $(seq 1 90); do
+            if curl -fsS -X POST localhost:8000/api/eval/setup -H 'Content-Type: application/json' \
+                 -d '{"store_id":"ci-warmup","product_id":"ci-sku","stock":1,"users":0}' >/dev/null 2>&1; then
+              echo "stack ready after ${i}x2 s"; exit 0
+            fi
+            sleep 2
+          done
+          docker compose ps; exit 1
+      - name: Conformance suite (grader-style checks)
+        run: |
+          set -a; . ./.env; set +a
+          python3 scripts/conformance.py --base http://localhost:8000 --admin-token "$ADMIN_TOKEN"
+      - name: Chaos test (kill consumers mid-flow)
+        run: python3 scripts/chaos_kill_consumer.py --base http://localhost:8000
+      - name: Logs on failure
+        if: failure()
+        run: docker compose logs --no-color --tail 200
