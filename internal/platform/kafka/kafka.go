@@ -68,13 +68,20 @@ var (
 	}, []string{"group"})
 )
 
+// BatchHandler optionally processes all records fetched for one partition at
+// once (for example, to coalesce updates to the same key). It must be
+// idempotent like Handler. If it returns an error, the records are processed
+// one by one with Handler, which owns retries and dead-lettering.
+type BatchHandler func(ctx context.Context, recs []*kgo.Record) error
+
 // Consumer runs a consumer group over one or more topics.
 type Consumer struct {
-	Brokers     string
-	Group       string
-	Topics      []string
-	Handler     Handler
-	MaxAttempts int
+	Brokers      string
+	Group        string
+	Topics       []string
+	Handler      Handler
+	BatchHandler BatchHandler
+	MaxAttempts  int
 	// Producer publishes dead letters. Required.
 	Producer *kgo.Client
 }
@@ -114,6 +121,19 @@ func (c *Consumer) Run(ctx context.Context) error {
 		// Partitions are handled one at a time, records in offset order, so
 		// events for one product (one key, one partition) apply in order.
 		fetches.EachPartition(func(p kgo.FetchTopicPartition) {
+			if c.BatchHandler != nil && len(p.Records) > 1 {
+				start := time.Now()
+				if err := c.BatchHandler(ctx, p.Records); err == nil {
+					consumed.WithLabelValues(c.Group, "batch", "ok").Add(float64(len(p.Records)))
+					handleDuration.WithLabelValues(c.Group).Observe(time.Since(start).Seconds())
+					if env, err := Decode(p.Records[len(p.Records)-1]); err == nil && !env.OccurredAt.IsZero() {
+						eventAge.WithLabelValues(c.Group).Observe(time.Since(env.OccurredAt).Seconds())
+					}
+					return
+				} else if ctx.Err() == nil {
+					log.Warn("batch failed; processing records one by one", "partition", p.Partition, "records", len(p.Records), "error", err.Error())
+				}
+			}
 			for _, rec := range p.Records {
 				if ctx.Err() != nil {
 					return

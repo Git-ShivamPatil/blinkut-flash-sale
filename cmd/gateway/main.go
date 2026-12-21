@@ -66,7 +66,7 @@ func main() {
 			ReservePerUser:  limit("RL_RESERVE_PER_USER", 10, 30),
 			CheckoutPerUser: limit("RL_CHECKOUT_PER_USER", 10, 30),
 			OtherPerUser:    limit("RL_OTHER_PER_USER", 20, 40),
-			PerIP:           limit("RL_PER_IP", 2000, 4000),
+			PerIP:           limit("RL_PER_IP", 5000, 10000),
 			EvalPerIP:       limit("RL_EVAL_PER_IP", 20, 40),
 			OpsPerIP:        limit("RL_OPS_PER_IP", 0.5, 5),
 			MCPPerIP:        limit("RL_MCP_PER_IP", 5, 20),

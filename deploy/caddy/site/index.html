@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Blinkut flash sale · zero-oversell backend</title>
+<style>
+  :root { color-scheme: light dark; --fg: #1d1d1f; --muted: #6e6e73; --line: #d2d2d7; --bg: #fff; --card: #f5f5f7; --accent: #0a7c55; }
+  @media (prefers-color-scheme: dark) { :root { --fg: #f5f5f7; --muted: #a1a1a6; --line: #3a3a3c; --bg: #111; --card: #1c1c1e; --accent: #30d158; } }
+  * { box-sizing: border-box; }
+  body { font: 16px/1.55 system-ui, sans-serif; color: var(--fg); background: var(--bg); max-width: 960px; margin: 0 auto; padding: 40px 20px 80px; }
+  h1 { font-size: 30px; margin: 0 0 6px; }
+  h2 { font-size: 19px; margin: 36px 0 12px; }
+  p.lead { color: var(--muted); margin: 0 0 8px; font-size: 17px; }
+  .status { display: inline-flex; gap: 8px; align-items: center; font-size: 14px; color: var(--muted); }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+  a.card { display: block; padding: 16px; border: 1px solid var(--line); border-radius: 12px; color: inherit; text-decoration: none; background: var(--card); }
+  a.card:hover { border-color: var(--accent); }
+  a.card b { display: block; margin-bottom: 4px; }
+  a.card span { color: var(--muted); font-size: 14px; }
+  pre { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px; overflow-x: auto; font: 13.5px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  table { border-collapse: collapse; width: 100%; font-size: 15px; }
+  td, th { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; }
+  code { font: 14px ui-monospace, SFMono-Regular, Menlo, monospace; }
+</style>
+</head>
+<body>
+<h1>Blinkut flash sale</h1>
+<p class="lead">A festival-spike backend for 500 dark stores: zero-oversell inventory, a checkout saga with signed payment webhooks, a CQRS catalog fed by events, and spike protection.</p>
+<p class="status"><span class="dot" id="dot"></span><span id="status">checking…</span></p>
+
+<h2>Explore</h2>
+<div class="grid">
+  <a class="card" href="/docs"><b>API reference</b><span>OpenAPI for every endpoint, with the brief's contract</span></a>
+  <a class="card" href="/asyncapi.yaml"><b>Event schemas</b><span>AsyncAPI: every event, the envelope, delivery guarantees</span></a>
+  <a class="card" href="/grafana/d/blinkut-flash-sale/blinkut-flash-sale?orgId=1&refresh=5s"><b>Live dashboard</b><span>RED metrics, flash sale, saga, outbox and consumers, logs</span></a>
+  <a class="card" href="/ops"><b>AI ops copilot</b><span>Ask “why did checkout errors spike at 20:03?”</span></a>
+  <a class="card" href="https://github.com/Git-ShivamPatil/blinkut-flash-sale"><b>Source code</b><span>README, ARCHITECTURE, tests, load and chaos scripts</span></a>
+</div>
+
+<h2>Try the contract</h2>
+<pre id="curl">BASE=https://THIS_HOST
+# 1. Seed 5 units and get 2 test users
+curl -s -X POST $BASE/api/eval/setup -H 'Content-Type: application/json' \
+  -d '{"store_id":"demo-store","product_id":"demo-sku","stock":5,"users":2}'
+TOKEN=...   # users[0].token from the response
+
+# 2. Reserve 1 unit (409 when sold out, 429 + Retry-After when shedding load)
+curl -s -X POST $BASE/api/cart/reserve -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"store_id":"demo-store","product_id":"demo-sku","qty":1}'
+
+# 3. Check out (the mock provider pays by signed webhook a moment later)
+curl -s -X POST $BASE/api/checkout -H "Authorization: Bearer $TOKEN" -H 'Idempotency-Key: demo-1' \
+  -H 'Content-Type: application/json' -d '{"reservation_id":"RESERVATION_ID"}'
+
+# 4. Poll the order until it is CONFIRMED
+curl -s $BASE/api/orders/ORDER_ID -H "Authorization: Bearer $TOKEN"
+
+# The catalog read model shows the stock change within a second
+curl -s $BASE/api/stores/demo-store/products</pre>
+
+<h2>What runs here</h2>
+<table>
+  <tr><th>Service</th><th>Role</th></tr>
+  <tr><td>Gateway</td><td>JWT auth, per-user and per-IP rate limits, waiting room for flash products, adaptive backpressure</td></tr>
+  <tr><td>Inventory</td><td>Source of truth: one conditional update per reservation, TTL expiry, holds during checkout</td></tr>
+  <tr><td>Checkout</td><td>Saga with idempotency keys, signed webhooks, compensation on failure or timeout, refunds</td></tr>
+  <tr><td>Catalog</td><td>CQRS read model built from inventory events, two-level cache, replayable</td></tr>
+  <tr><td>Payment mock</td><td>Delayed, signed, sometimes dropped or duplicated webhooks</td></tr>
+  <tr><td>Notification worker</td><td>One message per order, retries and a dead-letter queue</td></tr>
+  <tr><td>Ops copilot</td><td>Explains incidents from metrics and logs; also an MCP server</td></tr>
+</table>
+<p class="lead" style="margin-top:16px">A chaos game day runs every evening at 20:00 IST: a small flash sale on its own store, with an inventory slowdown injected at 20:03. Ask the copilot about it afterwards.</p>
+
+<script>
+document.getElementById('curl').textContent = document.getElementById('curl').textContent.replace('https://THIS_HOST', location.origin);
+fetch('/healthz').then(r => r.ok ? r.json() : Promise.reject(r.status)).then(() => {
+  document.getElementById('dot').style.background = 'var(--accent)';
+  document.getElementById('status').textContent = 'All systems up';
+}).catch(() => { document.getElementById('status').textContent = 'Gateway not reachable'; });
+</script>
+</body>
+</html>

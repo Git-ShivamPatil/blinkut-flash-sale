@@ -14,6 +14,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
+	"github.com/Git-ShivamPatil/blinkut-flash-sale/internal/platform/config"
 	"github.com/Git-ShivamPatil/blinkut-flash-sale/internal/platform/httpx"
 	"github.com/Git-ShivamPatil/blinkut-flash-sale/internal/platform/logx"
 )
@@ -42,6 +43,7 @@ func (w *Workers) Wait() { w.wg.Wait() }
 // /healthz and /metrics and wraps everything with correlation ids, access
 // logs and RED metrics.
 func Serve(ctx context.Context, service, addr string, mux *http.ServeMux, ready func(context.Context) error) error {
+	httpx.AccessLogSample = config.Float("ACCESS_LOG_SAMPLE", 1)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok", "service": service})
 	})

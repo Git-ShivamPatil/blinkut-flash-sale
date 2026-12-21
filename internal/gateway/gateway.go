@@ -61,15 +61,16 @@ type Config struct {
 
 // Gateway holds the routing table and the protections.
 type Gateway struct {
-	cfg  Config
-	rl   *RateLimiter
-	mux  *http.ServeMux
-	tbuf *transport
+	cfg   Config
+	rl    *RateLimiter
+	local *LocalLimiter
+	mux   *http.ServeMux
+	tbuf  *transport
 }
 
 // New builds the gateway and registers its routes on mux.
 func New(cfg Config, mux *http.ServeMux) *Gateway {
-	g := &Gateway{cfg: cfg, rl: &RateLimiter{rdb: cfg.Redis}, mux: mux, tbuf: newTransport()}
+	g := &Gateway{cfg: cfg, rl: &RateLimiter{rdb: cfg.Redis}, local: NewLocalLimiter(), mux: mux, tbuf: newTransport()}
 	for _, u := range []*Upstream{cfg.Inventory, cfg.Checkout, cfg.Catalog, cfg.Ops} {
 		if u != nil {
 			g.prepare(u)
@@ -219,7 +220,13 @@ func (g *Gateway) rateLimited(w http.ResponseWriter, r *http.Request, key string
 	if lim.Rate <= 0 {
 		return false
 	}
-	ok, wait := g.rl.Allow(r.Context(), key, lim)
+	var ok bool
+	var wait time.Duration
+	if strings.HasPrefix(key, "ip:") {
+		ok, wait = g.local.Allow(key, lim) // per-IP: in memory, per replica
+	} else {
+		ok, wait = g.rl.Allow(r.Context(), key, lim) // per-user: shared in Redis
+	}
 	if ok {
 		return false
 	}

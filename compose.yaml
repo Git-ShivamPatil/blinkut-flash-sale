@@ -30,6 +30,7 @@ x-app: &app
 
 x-app-env: &app-env
   LOG_LEVEL: ${LOG_LEVEL:-info}
+  ACCESS_LOG_SAMPLE: ${ACCESS_LOG_SAMPLE:-0.1}
   KAFKA_BROKERS: redpanda:9092
   REDIS_URL: redis://redis:6379/0
   SERVICE_TOKEN_SECRET: ${SERVICE_TOKEN_SECRET:?set SERVICE_TOKEN_SECRET in .env}

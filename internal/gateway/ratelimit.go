@@ -2,6 +2,8 @@ package gateway
 
 import (
 	"context"
+	"math"
+	"sync"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -63,4 +65,49 @@ func (l *RateLimiter) Allow(ctx context.Context, key string, lim Limit) (bool, t
 		return true, 0
 	}
 	return res[0] == 1, time.Duration(res[1]) * time.Millisecond
+}
+
+// LocalLimiter keeps token buckets in process memory. It is used for the
+// per-IP limits on anonymous reads, the bulk of flash-sale traffic: those do
+// not need to be exact across gateway replicas, and skipping a Redis round
+// trip per catalog read matters at thousands of requests per second.
+type LocalLimiter struct {
+	mu      sync.Mutex
+	buckets map[string]*localBucket
+	swept   time.Time
+}
+
+type localBucket struct {
+	tokens float64
+	last   time.Time
+}
+
+// NewLocalLimiter returns an empty in-memory limiter.
+func NewLocalLimiter() *LocalLimiter { return &LocalLimiter{buckets: map[string]*localBucket{}} }
+
+// Allow takes one token for key.
+func (l *LocalLimiter) Allow(key string, lim Limit) (bool, time.Duration) {
+	now := time.Now()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if now.Sub(l.swept) > time.Minute {
+		for k, b := range l.buckets {
+			if now.Sub(b.last) > time.Minute {
+				delete(l.buckets, k)
+			}
+		}
+		l.swept = now
+	}
+	b, ok := l.buckets[key]
+	if !ok {
+		b = &localBucket{tokens: lim.Burst, last: now}
+		l.buckets[key] = b
+	}
+	b.tokens = math.Min(lim.Burst, b.tokens+now.Sub(b.last).Seconds()*lim.Rate)
+	b.last = now
+	if b.tokens >= 1 {
+		b.tokens--
+		return true, 0
+	}
+	return false, time.Duration((1 - b.tokens) / lim.Rate * float64(time.Second))
 }

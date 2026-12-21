@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"strconv"
 	"time"
@@ -118,9 +119,28 @@ func (s *statusRecorder) Flush() {
 // Unwrap lets http.ResponseController reach the real writer.
 func (s *statusRecorder) Unwrap() http.ResponseWriter { return s.ResponseWriter }
 
+// AccessLogSample is the share of ordinary requests that get an access log
+// line. Server errors, unexpected client errors and slow requests (over
+// 500 ms) are always logged; metrics always count every request. At flash-sale
+// rates, logging every 200/409/429 would cost more CPU than serving them.
+var AccessLogSample = 1.0
+
+func shouldLog(status int, elapsed time.Duration) bool {
+	switch {
+	case status >= 500, elapsed > 500*time.Millisecond:
+		return true
+	case status >= 400 && status != http.StatusConflict && status != http.StatusTooManyRequests && status != http.StatusNotFound:
+		return true
+	case AccessLogSample >= 1:
+		return true
+	}
+	return rand.Float64() < AccessLogSample
+}
+
 // Observe records RED metrics (rate, errors, duration) per route and writes
-// one access log line per request. The route label is the mux pattern, not
-// the raw path, so ids in URLs do not explode metric cardinality.
+// an access log line (sampled, see AccessLogSample). The route label is the
+// mux pattern, not the raw path, so ids in URLs do not explode metric
+// cardinality.
 func Observe(service string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
@@ -144,6 +164,9 @@ func Observe(service string, next http.Handler) http.Handler {
 			requestsTotal.WithLabelValues(service, route, r.Method, code).Inc()
 			requestDuration.WithLabelValues(service, route, r.Method).Observe(elapsed.Seconds())
 
+			if !shouldLog(rec.status, elapsed) {
+				return
+			}
 			lvl := logx.From(r.Context()).Info
 			if rec.status >= 500 {
 				lvl = logx.From(r.Context()).Error

@@ -47,6 +47,8 @@ http.setResponseCallback(http.expectedStatuses({ min: 200, max: 299 }, 304, 409,
 
 export const options = {
   discardResponseBodies: false,
+  setupTimeout: '3m',
+  teardownTimeout: '3m',
   scenarios: {
     browse: {
       executor: 'ramping-arrival-rate', exec: 'browse', startRate: 10, timeUnit: '1s',
@@ -80,9 +82,14 @@ export function setup() {
       const store = `lt-${run}-store-${s}`;
       const product = `lt-sku-${p}`;
       const users = Math.ceil(P.users / (P.stores * P.products));
-      const res = http.post(`${BASE}/api/eval/setup`, JSON.stringify({
+      const body = JSON.stringify({
         store_id: store, product_id: product, stock: P.stock, users, name: `Festival box ${p}`, price: 29900,
-      }), json);
+      });
+      let res = http.post(`${BASE}/api/eval/setup`, body, json);
+      for (let i = 0; i < 10 && res.status === 429; i++) {
+        sleep(Number(res.headers['Retry-After'] || 1)); // the setup hook is rate limited too
+        res = http.post(`${BASE}/api/eval/setup`, body, json);
+      }
       if (res.status !== 200) throw new Error(`setup failed: ${res.status} ${res.body}`);
       targets.push({ store, product });
       tokens = tokens.concat(res.json('users').map((u) => u.token));

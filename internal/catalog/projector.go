@@ -99,24 +99,7 @@ func (p *Projector) Handle(ctx context.Context, env events.Envelope, _ *kgo.Reco
 	changed := false
 	err := pg.InTx(ctx, p.pool, func(tx pgx.Tx) error {
 		changed = false
-		tag, err := tx.Exec(ctx, `
-			INSERT INTO store_products (store_id, product_id, name, price, currency, is_flash,
-			                            epoch, version, total, available, reserved, sold, as_of)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-			ON CONFLICT (store_id, product_id) DO UPDATE SET
-			    name      = coalesce(EXCLUDED.name, store_products.name),
-			    price     = coalesce(EXCLUDED.price, store_products.price),
-			    currency  = coalesce(EXCLUDED.currency, store_products.currency),
-			    is_flash  = CASE WHEN EXCLUDED.name IS NULL THEN store_products.is_flash ELSE EXCLUDED.is_flash END,
-			    epoch     = EXCLUDED.epoch,
-			    version   = EXCLUDED.version,
-			    total     = EXCLUDED.total,
-			    available = EXCLUDED.available,
-			    reserved  = EXCLUDED.reserved,
-			    sold      = EXCLUDED.sold,
-			    as_of     = EXCLUDED.as_of,
-			    applied_at = now()
-			WHERE store_products.version < EXCLUDED.version`,
+		tag, err := tx.Exec(ctx, upsertSQL,
 			pl.StoreID, pl.ProductID, name, price, currency, isFlash,
 			pl.Stock.Epoch, pl.Stock.Version, pl.Stock.Total, pl.Stock.Available, pl.Stock.Reserved, pl.Stock.Sold,
 			env.OccurredAt)
@@ -158,4 +141,129 @@ func recordSale(ctx context.Context, tx pgx.Tx, env events.Envelope, pl stockPay
 		ON CONFLICT (store_id, product_id, minute) DO UPDATE SET units = sales_minutes.units + EXCLUDED.units`,
 		pl.StoreID, pl.ProductID, env.OccurredAt, pl.Qty)
 	return err
+}
+
+// upsertSQL replaces a product's row only with a newer stock version.
+const upsertSQL = `
+	INSERT INTO store_products (store_id, product_id, name, price, currency, is_flash,
+	                            epoch, version, total, available, reserved, sold, as_of)
+	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+	ON CONFLICT (store_id, product_id) DO UPDATE SET
+	    name      = coalesce(EXCLUDED.name, store_products.name),
+	    price     = coalesce(EXCLUDED.price, store_products.price),
+	    currency  = coalesce(EXCLUDED.currency, store_products.currency),
+	    is_flash  = CASE WHEN EXCLUDED.name IS NULL THEN store_products.is_flash ELSE EXCLUDED.is_flash END,
+	    epoch     = EXCLUDED.epoch,
+	    version   = EXCLUDED.version,
+	    total     = EXCLUDED.total,
+	    available = EXCLUDED.available,
+	    reserved  = EXCLUDED.reserved,
+	    sold      = EXCLUDED.sold,
+	    as_of     = EXCLUDED.as_of,
+	    applied_at = now()
+	WHERE store_products.version < EXCLUDED.version`
+
+type batchItem struct {
+	env events.Envelope
+	pl  stockPayload
+}
+
+// HandleBatch applies a partition's records in one transaction. During a
+// spike one product changes many times per poll; because each event carries
+// the full snapshot, only the newest version per product needs writing, so
+// a burst of N events costs one upsert per product instead of N. Sales are
+// still counted once per confirmed event. Any record it cannot parse makes
+// it return an error, and the consumer falls back to one-by-one handling
+// (which dead-letters the bad record).
+func (p *Projector) HandleBatch(ctx context.Context, recs []*kgo.Record) error {
+	latest := map[string]batchItem{}
+	info := map[string]*productInfo{}
+	var sales []batchItem
+	for _, rec := range recs {
+		env, err := kafka.Decode(rec)
+		if err != nil {
+			return err
+		}
+		switch env.EventType {
+		case events.StockSeeded, events.StockReserved, events.ReservationHeld,
+			events.ReservationConfirmed, events.ReservationReleased:
+		default:
+			continue
+		}
+		var pl stockPayload
+		if err := json.Unmarshal(env.Payload, &pl); err != nil || pl.StoreID == "" || pl.ProductID == "" {
+			return fmt.Errorf("bad %s payload", env.EventType)
+		}
+		key := pl.StoreID + "\x00" + pl.ProductID
+		if cur, ok := latest[key]; !ok || pl.Stock.Version > cur.pl.Stock.Version {
+			latest[key] = batchItem{env: env, pl: pl}
+		}
+		if pl.Product != nil {
+			info[key] = pl.Product
+		}
+		if env.EventType == events.ReservationConfirmed && pl.Qty > 0 {
+			sales = append(sales, batchItem{env: env, pl: pl})
+		}
+	}
+	if len(latest) == 0 {
+		return nil
+	}
+
+	changedStores := map[string]bool{}
+	err := pg.InTx(ctx, p.pool, func(tx pgx.Tx) error {
+		clear(changedStores)
+		b := &pgx.Batch{}
+		keys := make([]string, 0, len(latest))
+		for key, it := range latest {
+			var name, currency *string
+			var price *int64
+			isFlash := false
+			if pi := info[key]; pi != nil {
+				name, currency, price, isFlash = &pi.Name, &pi.Currency, &pi.Price, pi.IsFlash
+			}
+			s := it.pl.Stock
+			b.Queue(upsertSQL, it.pl.StoreID, it.pl.ProductID, name, price, currency, isFlash,
+				s.Epoch, s.Version, s.Total, s.Available, s.Reserved, s.Sold, it.env.OccurredAt)
+			keys = append(keys, key)
+		}
+		br := tx.SendBatch(ctx, b)
+		for _, key := range keys {
+			tag, err := br.Exec()
+			if err != nil {
+				br.Close()
+				return err
+			}
+			if tag.RowsAffected() == 1 {
+				changedStores[latest[key].pl.StoreID] = true
+			}
+		}
+		if err := br.Close(); err != nil {
+			return err
+		}
+		for _, it := range sales {
+			if err := recordSale(ctx, tx, it.env, it.pl); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	applied.WithLabelValues("batched_events").Add(float64(len(recs)))
+	applied.WithLabelValues("batched_writes").Add(float64(len(latest)))
+	for store := range changedStores {
+		p.cache.Invalidate(ctx, store)
+	}
+	for key, pi := range info {
+		p.cache.SetFlash(ctx, latest[key].pl.ProductID, pi.IsFlash)
+	}
+	var newest time.Time
+	for _, it := range latest {
+		if it.env.OccurredAt.After(newest) {
+			newest = it.env.OccurredAt
+		}
+	}
+	projectionLag.Set(time.Since(newest).Seconds())
+	return nil
 }

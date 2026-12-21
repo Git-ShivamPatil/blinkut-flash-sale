@@ -84,7 +84,7 @@ func (s *Service) startLocked() {
 		defer close(done)
 		c := &kafka.Consumer{
 			Brokers: s.brokers, Group: ProjectorGroup, Topics: []string{events.TopicInventory},
-			Handler: s.projector.Handle, Producer: s.producer,
+			Handler: s.projector.Handle, BatchHandler: s.projector.HandleBatch, Producer: s.producer,
 		}
 		if err := c.Run(ctx); err != nil {
 			logx.L().Error("projector stopped", "error", err.Error())
