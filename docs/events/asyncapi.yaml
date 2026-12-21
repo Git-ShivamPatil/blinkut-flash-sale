@@ -1,0 +1,454 @@
+asyncapi: 3.0.0
+info:
+  title: Blinkut Flash Sale events
+  version: 0.1.0
+  description: |
+    Every event the services publish to Redpanda (Kafka API).
+
+    Delivery and ordering
+    - Producers never write to the broker directly. They write the event to an `outbox`
+      table in the same database transaction as the state change, and an outbox relay
+      publishes it. A crash can delay an event but never lose it or publish an event for
+      a change that rolled back.
+    - Delivery is at-least-once. Every consumer is idempotent: it records `event_id`
+      in a `processed_events` table in the same transaction as its own change, and
+      compares `aggregate_version` so a duplicate or an older event changes nothing.
+    - Every message key is `<store_id>:<product_id>`, so all events for one product are in
+      one partition and are consumed in order.
+    - Topics keep events long enough to rebuild any read model by replaying from offset 0.
+
+    Envelope
+    Every message value is the `Envelope` below with a type-specific `payload`. The same
+    `event_id`, `event_type` and `correlation_id` are copied into Kafka headers so they can
+    be routed and logged without parsing the value.
+
+    Dead letters
+    After 5 failed attempts with backoff, a consumer publishes the original record to
+    `<topic>.dlq` with headers that say why, and moves on. The replay tool re-publishes
+    dead letters to their original topic once the cause is fixed.
+defaultContentType: application/json
+
+servers:
+  redpanda:
+    host: redpanda:9092
+    protocol: kafka
+    description: Single-node Redpanda inside the deployment network.
+
+channels:
+  inventoryEvents:
+    address: inventory.events.v1
+    description: Stock changes from the inventory service, the source of truth. Key `<store_id>:<product_id>`, 12 partitions.
+    messages:
+      StockSeeded:
+        $ref: "#/components/messages/StockSeeded"
+      StockReserved:
+        $ref: "#/components/messages/StockReserved"
+      ReservationHeld:
+        $ref: "#/components/messages/ReservationHeld"
+      ReservationConfirmed:
+        $ref: "#/components/messages/ReservationConfirmed"
+      ReservationReleased:
+        $ref: "#/components/messages/ReservationReleased"
+  orderEvents:
+    address: order.events.v1
+    description: Order lifecycle from the checkout saga. Key `<store_id>:<product_id>`, 12 partitions.
+    messages:
+      OrderCreated:
+        $ref: "#/components/messages/OrderCreated"
+      OrderConfirmed:
+        $ref: "#/components/messages/OrderConfirmed"
+      OrderCancelled:
+        $ref: "#/components/messages/OrderCancelled"
+      RefundRequested:
+        $ref: "#/components/messages/RefundRequested"
+  inventoryEventsDlq:
+    address: inventory.events.v1.dlq
+    description: Inventory events a consumer could not process after its retries.
+    messages:
+      DeadLetter:
+        $ref: "#/components/messages/DeadLetter"
+  orderEventsDlq:
+    address: order.events.v1.dlq
+    description: Order events a consumer could not process after its retries.
+    messages:
+      DeadLetter:
+        $ref: "#/components/messages/DeadLetter"
+
+operations:
+  publishInventoryEvents:
+    action: send
+    channel:
+      $ref: "#/channels/inventoryEvents"
+    summary: Inventory service outbox relay publishes stock changes.
+  publishOrderEvents:
+    action: send
+    channel:
+      $ref: "#/channels/orderEvents"
+    summary: Checkout service outbox relay publishes order changes.
+  projectCatalog:
+    action: receive
+    channel:
+      $ref: "#/channels/inventoryEvents"
+    summary: Consumer group `catalog-projector` keeps the catalog read model and its cache up to date.
+  syncInventoryWithOrders:
+    action: receive
+    channel:
+      $ref: "#/channels/orderEvents"
+    summary: Consumer group `inventory-order-sync` turns confirmed orders into sold stock and cancelled orders into released stock.
+  notifyCustomers:
+    action: receive
+    channel:
+      $ref: "#/channels/orderEvents"
+    summary: Consumer group `notification-worker` sends one notification per confirmed or cancelled order.
+  trackSalesVelocity:
+    action: receive
+    channel:
+      $ref: "#/channels/inventoryEvents"
+    summary: Consumer group `restock-velocity` tracks units sold per minute for restock suggestions.
+
+components:
+  messages:
+    StockSeeded:
+      name: inventory.stock_seeded
+      title: Stock seeded
+      summary: A product's stock at a store was set, starting a new stock epoch. Older reservations are voided.
+      headers:
+        $ref: "#/components/schemas/KafkaHeaders"
+      payload:
+        allOf:
+          - $ref: "#/components/schemas/Envelope"
+          - type: object
+            properties:
+              payload:
+                type: object
+                required: [store_id, product_id, stock]
+                properties:
+                  store_id:
+                    type: string
+                  product_id:
+                    type: string
+                  product:
+                    $ref: "#/components/schemas/ProductInfo"
+                  voided_reservations:
+                    type: integer
+                    description: Open reservations from the previous epoch that were voided.
+                  stock:
+                    $ref: "#/components/schemas/StockSnapshot"
+    StockReserved:
+      name: inventory.stock_reserved
+      title: Stock reserved
+      summary: Units moved from available to reserved for one user, until `expires_at`.
+      headers:
+        $ref: "#/components/schemas/KafkaHeaders"
+      payload:
+        allOf:
+          - $ref: "#/components/schemas/Envelope"
+          - type: object
+            properties:
+              payload:
+                type: object
+                required: [reservation_id, store_id, product_id, qty, stock]
+                properties:
+                  reservation_id:
+                    type: string
+                  user_id:
+                    type: string
+                  store_id:
+                    type: string
+                  product_id:
+                    type: string
+                  qty:
+                    type: integer
+                    minimum: 1
+                  expires_at:
+                    type: string
+                    format: date-time
+                  stock:
+                    $ref: "#/components/schemas/StockSnapshot"
+    ReservationHeld:
+      name: inventory.reservation_held
+      title: Reservation held for checkout
+      summary: Checkout started; the reservation can no longer expire on its own and waits for the order outcome.
+      headers:
+        $ref: "#/components/schemas/KafkaHeaders"
+      payload:
+        allOf:
+          - $ref: "#/components/schemas/Envelope"
+          - type: object
+            properties:
+              payload:
+                type: object
+                required: [reservation_id, order_id, store_id, product_id, qty, stock]
+                properties:
+                  reservation_id:
+                    type: string
+                  order_id:
+                    type: string
+                  store_id:
+                    type: string
+                  product_id:
+                    type: string
+                  qty:
+                    type: integer
+                  stock:
+                    $ref: "#/components/schemas/StockSnapshot"
+    ReservationConfirmed:
+      name: inventory.reservation_confirmed
+      title: Reservation confirmed (sold)
+      summary: A paid order turned reserved units into sold units.
+      headers:
+        $ref: "#/components/schemas/KafkaHeaders"
+      payload:
+        allOf:
+          - $ref: "#/components/schemas/Envelope"
+          - type: object
+            properties:
+              payload:
+                type: object
+                required: [reservation_id, order_id, store_id, product_id, qty, stock]
+                properties:
+                  reservation_id:
+                    type: string
+                  order_id:
+                    type: string
+                  store_id:
+                    type: string
+                  product_id:
+                    type: string
+                  qty:
+                    type: integer
+                  stock:
+                    $ref: "#/components/schemas/StockSnapshot"
+    ReservationReleased:
+      name: inventory.reservation_released
+      title: Reservation released
+      summary: Reserved units went back to available stock.
+      headers:
+        $ref: "#/components/schemas/KafkaHeaders"
+      payload:
+        allOf:
+          - $ref: "#/components/schemas/Envelope"
+          - type: object
+            properties:
+              payload:
+                type: object
+                required: [reservation_id, store_id, product_id, qty, reason, stock]
+                properties:
+                  reservation_id:
+                    type: string
+                  order_id:
+                    type: string
+                  store_id:
+                    type: string
+                  product_id:
+                    type: string
+                  qty:
+                    type: integer
+                  reason:
+                    type: string
+                    enum: [USER, TTL_EXPIRED, PAYMENT_FAILED, PAYMENT_TIMEOUT]
+                  stock:
+                    $ref: "#/components/schemas/StockSnapshot"
+    OrderCreated:
+      name: order.created
+      title: Order created
+      summary: Checkout created the order and asked the payment provider to charge.
+      headers:
+        $ref: "#/components/schemas/KafkaHeaders"
+      payload:
+        allOf:
+          - $ref: "#/components/schemas/Envelope"
+          - type: object
+            properties:
+              payload:
+                $ref: "#/components/schemas/OrderPayload"
+    OrderConfirmed:
+      name: order.confirmed
+      title: Order confirmed
+      summary: A valid payment success webhook confirmed the order. Inventory turns the reservation into sold stock.
+      headers:
+        $ref: "#/components/schemas/KafkaHeaders"
+      payload:
+        allOf:
+          - $ref: "#/components/schemas/Envelope"
+          - type: object
+            properties:
+              payload:
+                $ref: "#/components/schemas/OrderPayload"
+    OrderCancelled:
+      name: order.cancelled
+      title: Order cancelled (compensation)
+      summary: Payment failed or timed out. Inventory releases the reservation.
+      headers:
+        $ref: "#/components/schemas/KafkaHeaders"
+      payload:
+        allOf:
+          - $ref: "#/components/schemas/Envelope"
+          - type: object
+            properties:
+              payload:
+                allOf:
+                  - $ref: "#/components/schemas/OrderPayload"
+                  - type: object
+                    required: [cancel_reason]
+                    properties:
+                      cancel_reason:
+                        type: string
+                        enum: [PAYMENT_FAILED, PAYMENT_TIMEOUT, RESERVATION_EXPIRED]
+    RefundRequested:
+      name: order.refund_requested
+      title: Refund requested
+      summary: A payment succeeded after its order was already cancelled, so the money goes back. The order stays cancelled.
+      headers:
+        $ref: "#/components/schemas/KafkaHeaders"
+      payload:
+        allOf:
+          - $ref: "#/components/schemas/Envelope"
+          - type: object
+            properties:
+              payload:
+                allOf:
+                  - $ref: "#/components/schemas/OrderPayload"
+                  - type: object
+                    required: [refund_reason]
+                    properties:
+                      refund_reason:
+                        type: string
+                        enum: [LATE_SUCCESS_AFTER_CANCEL]
+    DeadLetter:
+      name: dead_letter
+      title: Dead letter
+      summary: The original record, unchanged, plus headers describing the failure.
+      headers:
+        type: object
+        required: [dlq.original_topic, dlq.consumer_group, dlq.error, dlq.attempts]
+        properties:
+          dlq.original_topic:
+            type: string
+          dlq.original_partition:
+            type: string
+          dlq.original_offset:
+            type: string
+          dlq.consumer_group:
+            type: string
+          dlq.error:
+            type: string
+          dlq.attempts:
+            type: string
+          dlq.failed_at:
+            type: string
+            format: date-time
+      payload:
+        $ref: "#/components/schemas/Envelope"
+
+  schemas:
+    KafkaHeaders:
+      type: object
+      required: [event_id, event_type, correlation_id]
+      properties:
+        event_id:
+          type: string
+        event_type:
+          type: string
+        correlation_id:
+          type: string
+
+    Envelope:
+      type: object
+      required: [event_id, event_type, event_version, occurred_at, producer, aggregate_id, aggregate_version, correlation_id, payload]
+      properties:
+        event_id:
+          type: string
+          format: uuid
+          description: UUIDv7, unique per event. Consumers dedupe on it.
+        event_type:
+          type: string
+          examples: [inventory.stock_reserved, order.confirmed]
+        event_version:
+          type: integer
+          minimum: 1
+          description: Schema version of `payload`. Additive changes keep the version; breaking changes add a new event type or topic version.
+        occurred_at:
+          type: string
+          format: date-time
+        producer:
+          type: string
+          enum: [inventory-service, checkout-service]
+        aggregate_id:
+          type: string
+          description: "`<store_id>:<product_id>` for inventory events, the order id for order events."
+        aggregate_version:
+          type: integer
+          description: Increases by one with every change to the aggregate. Consumers ignore versions they have already applied.
+        correlation_id:
+          type: string
+          description: Correlation id of the API request that started this chain of events.
+        causation_id:
+          type: string
+          description: The event or request id that directly caused this event.
+        payload:
+          type: object
+
+    StockSnapshot:
+      type: object
+      description: Counters after the change. A projection can apply it by replacing its copy when `version` is newer.
+      required: [epoch, version, total, available, reserved, sold]
+      properties:
+        epoch:
+          type: integer
+          description: Increases on every re-seed. Reservations from older epochs never touch the counters.
+        version:
+          type: integer
+        total:
+          type: integer
+        available:
+          type: integer
+          minimum: 0
+        reserved:
+          type: integer
+          minimum: 0
+        sold:
+          type: integer
+          minimum: 0
+
+    ProductInfo:
+      type: object
+      properties:
+        name:
+          type: string
+        price:
+          type: integer
+          description: Minor units (paise).
+        currency:
+          type: string
+        is_flash:
+          type: boolean
+
+    OrderPayload:
+      type: object
+      required: [order_id, reservation_id, store_id, product_id, qty, status]
+      properties:
+        order_id:
+          type: string
+        reservation_id:
+          type: string
+        user_id:
+          type: string
+        store_id:
+          type: string
+        product_id:
+          type: string
+        qty:
+          type: integer
+        amount:
+          type: integer
+        currency:
+          type: string
+        payment_id:
+          type: string
+        status:
+          type: string
+          enum: [PENDING_PAYMENT, CONFIRMED, CANCELLED]
+        payment_due_at:
+          type: string
+          format: date-time

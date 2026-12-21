@@ -1,0 +1,817 @@
+openapi: 3.1.0
+info:
+  title: Blinkut Flash Sale API
+  version: 0.1.0
+  summary: Zero-oversell inventory, checkout saga and catalog for a festival flash sale.
+  description: |
+    Public API served by the gateway. Every path below is reachable on the live link.
+
+    The five contract endpoints and the evaluation hook keep the exact paths, fields and
+    status codes from the brief: `GET /api/stores/{storeId}/products`,
+    `POST /api/cart/reserve`, `POST /api/checkout`, `POST /api/payments/webhook`,
+    `GET /api/orders/{id}` and `POST /api/eval/setup`.
+
+    Conventions
+    - JSON fields are snake_case. Money is an integer in minor units (paise) with a `currency`.
+    - Every response carries `X-Correlation-Id`. Send one to have it reused across services.
+    - 429 responses always carry `Retry-After` (whole seconds).
+    - Errors use one flat shape: `{"error", "message", "correlation_id"}`.
+servers:
+  - url: https://{host}
+    variables:
+      host:
+        default: localhost
+security:
+  - bearerAuth: []
+tags:
+  - name: Catalog
+  - name: Cart
+  - name: Checkout
+  - name: Payments
+  - name: Orders
+  - name: Evaluation
+  - name: Operations
+paths:
+  /api/stores/{storeId}/products:
+    get:
+      tags: [Catalog]
+      operationId: listStoreProducts
+      summary: Products and live stock for one store (read model)
+      description: |
+        Served from the catalog read model (CQRS), never from the inventory service, so it
+        stays up when inventory is slow or down. The read model is updated from inventory
+        events, normally within a second. `stale: true` means the response came from a
+        fallback cache because the read store was unavailable.
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/StoreId"
+        - $ref: "#/components/parameters/CorrelationId"
+        - name: If-None-Match
+          in: header
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Products in the store.
+          headers:
+            ETag:
+              schema:
+                type: string
+            Cache-Control:
+              schema:
+                type: string
+              example: public, max-age=1, stale-while-revalidate=5
+            X-Correlation-Id:
+              $ref: "#/components/headers/CorrelationId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StoreProducts"
+        "304":
+          description: Not modified since the given ETag.
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /api/cart/reserve:
+    post:
+      tags: [Cart]
+      operationId: reserveStock
+      summary: Reserve stock for a short time (TTL)
+      description: |
+        Atomically takes `qty` units out of available stock for the caller. The units are
+        held until the reservation is checked out, released, or its TTL expires.
+        Zero oversell is guaranteed by a single conditional update in the inventory
+        database; a Redis admission gate in front of it only rejects early.
+
+        For flash products the gateway runs a waiting room. When demand is above the
+        admission rate the call returns 429 with `Retry-After` and the caller's queue
+        position. The caller keeps its place when it retries.
+      parameters:
+        - $ref: "#/components/parameters/CorrelationId"
+        - name: Idempotency-Key
+          in: header
+          required: false
+          description: Optional. Retrying with the same key returns the same reservation.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 255
+        - name: X-Queue-Ticket
+          in: header
+          required: false
+          description: Ticket from an earlier 429 waiting-room response. Optional; the place is also kept per user.
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReserveRequest"
+      responses:
+        "201":
+          description: Reserved.
+          headers:
+            X-Correlation-Id:
+              $ref: "#/components/headers/CorrelationId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Reservation"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Sold out, or fewer units left than requested.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                soldOut:
+                  value:
+                    error: SOLD_OUT
+                    message: No stock left for this product at this store.
+                    correlation_id: 0b8f3c2e-5d0e-4d39-9a57-1f0d7c1b6a11
+                insufficient:
+                  value:
+                    error: INSUFFICIENT_STOCK
+                    message: Only 2 units left.
+                    correlation_id: 0b8f3c2e-5d0e-4d39-9a57-1f0d7c1b6a11
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+
+  /api/cart/release:
+    post:
+      tags: [Cart]
+      operationId: releaseReservation
+      summary: Give a reservation back before checkout
+      description: Returns the units to available stock. Idempotent; releasing twice returns the same result.
+      parameters:
+        - $ref: "#/components/parameters/CorrelationId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reservation_id]
+              properties:
+                reservation_id:
+                  type: string
+      responses:
+        "200":
+          description: Released (or already released).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Reservation"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: The reservation is already in checkout or sold and cannot be released by the user.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /api/reservations/{id}:
+    get:
+      tags: [Cart]
+      operationId: getReservation
+      summary: Read one of the caller's reservations
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/CorrelationId"
+      responses:
+        "200":
+          description: The reservation.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Reservation"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/checkout:
+    post:
+      tags: [Checkout]
+      operationId: checkout
+      summary: Start the checkout saga for a reservation
+      description: |
+        Creates the order (status `PENDING_PAYMENT`), holds the reservation for the payment
+        window and asks the payment provider to charge. The order becomes `CONFIRMED` when a
+        signed success webhook arrives, or `CANCELLED` (with the stock released) when the
+        payment fails or the window passes.
+
+        Idempotency: `Idempotency-Key` is required. The same key with the same body returns
+        the original status code and body, with `Idempotent-Replayed: true`. The same key
+        with a different body returns 422. A second checkout of the same reservation under
+        a new key returns 409 with the existing order id. Concurrent requests with one key
+        wait for the first to finish and get the same response.
+      parameters:
+        - $ref: "#/components/parameters/CorrelationId"
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 255
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CheckoutRequest"
+      responses:
+        "201":
+          description: Order created; payment pending.
+          headers:
+            Idempotent-Replayed:
+              description: Present and `true` when this is a stored response for a repeated key.
+              schema:
+                type: string
+            X-Correlation-Id:
+              $ref: "#/components/headers/CorrelationId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Order"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: |
+            The reservation expired or was released (`RESERVATION_EXPIRED`,
+            `RESERVATION_RELEASED`), was already checked out under another key
+            (`ALREADY_CHECKED_OUT`, with `order_id`), or the same key is still in progress
+            (`IDEMPOTENCY_IN_PROGRESS`, with `Retry-After`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: The Idempotency-Key was used before with a different request body.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+
+  /api/payments/webhook:
+    post:
+      tags: [Payments]
+      operationId: paymentWebhook
+      summary: Payment provider callback (signed)
+      description: |
+        Verifies `X-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>`
+        over the raw request body with a constant-time compare. Timestamps more than
+        300 seconds away from server time are rejected to stop replays. Several `v1`
+        entries may be sent during secret rotation; any one valid entry is enough.
+
+        Processing is idempotent: each event is recorded by `event_id` (or, when absent, by
+        payment id and outcome), and order state changes are compare-and-set, so duplicate
+        or out-of-order deliveries never double-confirm or double-charge. A success that
+        arrives after the order was cancelled is refunded.
+
+        Besides the documented body, these common shapes are accepted: `orderId`,
+        `paymentId`, `status` instead of `type` (`succeeded`, `success`, `paid`,
+        `captured`, `failed`, `declined`, ...), and Stripe-style
+        `{"type": "payment_intent.succeeded", "data": {"object": {"id", "metadata": {"order_id"}}}}`.
+      security:
+        - webhookSignature: []
+      parameters:
+        - name: X-Signature
+          in: header
+          required: true
+          schema:
+            type: string
+          example: t=1766400000,v1=5f2b0c...e9
+        - $ref: "#/components/parameters/CorrelationId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PaymentWebhookEvent"
+      responses:
+        "200":
+          description: Accepted (also for duplicates, which change nothing).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [received]
+                properties:
+                  received:
+                    type: boolean
+                  duplicate:
+                    type: boolean
+                  order_id:
+                    type: string
+                  order_status:
+                    $ref: "#/components/schemas/OrderStatus"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          description: Missing or invalid signature, or a timestamp outside the 300 second tolerance.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/orders/{id}:
+    get:
+      tags: [Orders]
+      operationId: getOrder
+      summary: Order status
+      description: |
+        With a bearer token, the caller must own the order (403 otherwise) and gets the full
+        order. Without a token, the order id works as an unguessable capability and only
+        `id`, `status` and `updated_at` are returned. This keeps status polling simple for
+        clients and automated checks while hiding order details.
+      security:
+        - bearerAuth: []
+        - {}
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/CorrelationId"
+      responses:
+        "200":
+          description: The order.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Order"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/eval/setup:
+    post:
+      tags: [Evaluation]
+      operationId: evalSetup
+      summary: Seed stock and create test users (evaluation hook)
+      description: |
+        Enabled only when the deployment runs with `EVAL_MODE=true`; otherwise 404.
+        Sets the product's stock at the store to exactly `stock` units, creating the store
+        and product if needed, and returns `users` new test users with bearer tokens.
+
+        Re-seeding the same store and product starts a new stock epoch: reservations from
+        earlier epochs are voided and can never add units back to the new stock.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EvalSetupRequest"
+      responses:
+        "200":
+          description: Seeded.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EvalSetupResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          description: Evaluation mode is off.
+
+  /api/ops/ask:
+    post:
+      tags: [Operations]
+      operationId: askOpsCopilot
+      summary: Ask the AI ops copilot about an incident
+      description: |
+        Answers questions such as "why did checkout errors spike at 20:03?" from Prometheus
+        metrics and Loki logs. Times without a date mean today in `OPS_TIMEZONE`
+        (Asia/Kolkata by default). The answer lists the evidence it used.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [question]
+              properties:
+                question:
+                  type: string
+                  maxLength: 1000
+      responses:
+        "200":
+          description: The answer with its evidence.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OpsAnswer"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /healthz:
+    get:
+      tags: [Operations]
+      operationId: health
+      summary: Liveness of the gateway
+      security: []
+      responses:
+        "200":
+          description: Up.
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: HS256 JWT issued by the platform (for evaluation, by `POST /api/eval/setup`).
+    webhookSignature:
+      type: apiKey
+      in: header
+      name: X-Signature
+      description: HMAC-SHA256 signature of `<t>.<raw body>` with the shared webhook secret.
+    adminToken:
+      type: apiKey
+      in: header
+      name: X-Admin-Token
+
+  parameters:
+    StoreId:
+      name: storeId
+      in: path
+      required: true
+      schema:
+        type: string
+        maxLength: 64
+    CorrelationId:
+      name: X-Correlation-Id
+      in: header
+      required: false
+      description: Reused across every service and event for this request. Generated when absent.
+      schema:
+        type: string
+        maxLength: 128
+
+  headers:
+    CorrelationId:
+      description: The correlation id used for this request.
+      schema:
+        type: string
+    RetryAfter:
+      description: Seconds to wait before retrying.
+      schema:
+        type: integer
+        minimum: 1
+
+  responses:
+    BadRequest:
+      description: Invalid input.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Unauthorized:
+      description: Missing or invalid bearer token.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Forbidden:
+      description: The resource belongs to another user.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NotFound:
+      description: Not found.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    TooManyRequests:
+      description: |
+        Load shed. `error` is `RATE_LIMITED` (per-user or per-IP limit), `WAITING_ROOM`
+        (flash product above its admission rate; body has `queue_position` and
+        `queue_ticket`) or `OVERLOADED` (backpressure from a slow dependency).
+      headers:
+        Retry-After:
+          $ref: "#/components/headers/RetryAfter"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Unavailable:
+      description: A dependency is down. Safe to retry after `Retry-After`.
+      headers:
+        Retry-After:
+          $ref: "#/components/headers/RetryAfter"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+
+  schemas:
+    Error:
+      type: object
+      required: [error, message]
+      properties:
+        error:
+          type: string
+          description: Stable machine-readable code.
+          examples: [SOLD_OUT, INSUFFICIENT_STOCK, RATE_LIMITED, WAITING_ROOM, OVERLOADED, RESERVATION_EXPIRED]
+        message:
+          type: string
+        correlation_id:
+          type: string
+        retry_after_seconds:
+          type: integer
+        queue_position:
+          type: integer
+        queue_ticket:
+          type: string
+        order_id:
+          type: string
+
+    StoreProducts:
+      type: object
+      required: [store_id, products]
+      properties:
+        store_id:
+          type: string
+        products:
+          type: array
+          items:
+            $ref: "#/components/schemas/ProductView"
+        as_of:
+          type: string
+          format: date-time
+          description: Time of the newest event applied to this store's read model.
+        stale:
+          type: boolean
+
+    ProductView:
+      type: object
+      required: [product_id, available, stock]
+      properties:
+        product_id:
+          type: string
+        name:
+          type: string
+        price:
+          type: integer
+          description: Minor units (paise).
+        currency:
+          type: string
+          example: INR
+        is_flash:
+          type: boolean
+        available:
+          type: integer
+          description: Units that can be reserved right now.
+        stock:
+          type: integer
+          description: Same value as `available`, for clients that read `stock`.
+        reserved:
+          type: integer
+          description: Units held by open reservations, including those in checkout.
+        sold:
+          type: integer
+        total:
+          type: integer
+          description: Units seeded in the current stock epoch.
+        in_stock:
+          type: boolean
+        version:
+          type: integer
+          description: Stock version of the last applied inventory event.
+        updated_at:
+          type: string
+          format: date-time
+
+    ReserveRequest:
+      type: object
+      required: [store_id, product_id, qty]
+      additionalProperties: false
+      properties:
+        store_id:
+          type: string
+          maxLength: 64
+        product_id:
+          type: string
+          maxLength: 64
+        qty:
+          type: integer
+          minimum: 1
+          maximum: 1000
+
+    ReservationStatus:
+      type: string
+      enum: [RESERVED, CHECKOUT_PENDING, CONFIRMED, RELEASED, EXPIRED]
+
+    Reservation:
+      type: object
+      required: [reservation_id]
+      properties:
+        reservation_id:
+          type: string
+        store_id:
+          type: string
+        product_id:
+          type: string
+        qty:
+          type: integer
+        status:
+          $ref: "#/components/schemas/ReservationStatus"
+        expires_at:
+          type: string
+          format: date-time
+        release_reason:
+          type: string
+          enum: [USER, TTL_EXPIRED, PAYMENT_FAILED, PAYMENT_TIMEOUT, RESEEDED]
+
+    CheckoutRequest:
+      type: object
+      required: [reservation_id]
+      properties:
+        reservation_id:
+          type: string
+
+    OrderStatus:
+      type: string
+      enum: [PENDING_PAYMENT, CONFIRMED, CANCELLED]
+
+    Order:
+      type: object
+      required: [id, status]
+      properties:
+        id:
+          type: string
+        status:
+          $ref: "#/components/schemas/OrderStatus"
+        reservation_id:
+          type: string
+        user_id:
+          type: string
+        store_id:
+          type: string
+        product_id:
+          type: string
+        qty:
+          type: integer
+        amount:
+          type: integer
+          description: Minor units (paise).
+        currency:
+          type: string
+        payment_id:
+          type: string
+          description: Provider payment id. Webhooks may reference the order by this id.
+        payment_status:
+          type: string
+          enum: [PENDING, SUCCEEDED, FAILED, REFUNDED]
+        cancel_reason:
+          type: string
+          enum: [PAYMENT_FAILED, PAYMENT_TIMEOUT, RESERVATION_EXPIRED]
+        payment_due_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    PaymentWebhookEvent:
+      type: object
+      required: [type]
+      description: Canonical body sent by our mock provider. See the operation for accepted variants.
+      properties:
+        event_id:
+          type: string
+        type:
+          type: string
+          enum: [payment.succeeded, payment.failed, payment.refunded]
+        payment_id:
+          type: string
+        order_id:
+          type: string
+        amount:
+          type: integer
+        currency:
+          type: string
+        failure_reason:
+          type: string
+        created:
+          type: integer
+          description: Unix seconds when the provider created the event.
+
+    EvalSetupRequest:
+      type: object
+      required: [store_id, product_id, stock, users]
+      properties:
+        store_id:
+          type: string
+          maxLength: 64
+        product_id:
+          type: string
+          maxLength: 64
+        stock:
+          type: integer
+          minimum: 0
+          maximum: 10000000
+        users:
+          type: integer
+          minimum: 0
+          maximum: 20000
+
+    EvalSetupResponse:
+      type: object
+      required: [users]
+      properties:
+        users:
+          type: array
+          items:
+            type: object
+            required: [id, token]
+            properties:
+              id:
+                type: string
+              token:
+                type: string
+        store_id:
+          type: string
+        product_id:
+          type: string
+        stock:
+          type: integer
+        stock_epoch:
+          type: integer
+
+    OpsAnswer:
+      type: object
+      required: [answer]
+      properties:
+        answer:
+          type: string
+        window:
+          type: object
+          properties:
+            start:
+              type: string
+              format: date-time
+            end:
+              type: string
+              format: date-time
+        evidence:
+          type: array
+          items:
+            type: object
+            properties:
+              kind:
+                type: string
+                enum: [metric, log]
+              query:
+                type: string
+              summary:
+                type: string
+        engine:
+          type: string
+          description: "`llm` when an AI model wrote the answer, `rules` for the built-in analyzer."
