@@ -39,6 +39,15 @@ jobs:
       - name: tests
         run: go test -race -count=1 ./...
 
+  secrets:
+    name: No secrets in the repo or its history
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:latest git /repo --no-banner --redact
+
   contract:
     name: API and event contracts
     runs-on: ubuntu-latest
