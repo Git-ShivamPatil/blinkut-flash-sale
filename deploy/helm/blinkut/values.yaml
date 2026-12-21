@@ -1,0 +1,70 @@
+# Image with every service binary (built from the repository Dockerfile).
+image:
+  repository: ghcr.io/git-shivampatil/blinkut-app
+  tag: "0.1.0"
+  pullPolicy: IfNotPresent
+
+# Where the stateful dependencies live. In production these are managed
+# services or their own charts (for example Bitnami PostgreSQL and Redis, and
+# the Redpanda operator). infra.enabled=true runs single-replica copies in the
+# cluster for development only.
+infra:
+  enabled: false
+  postgresHost: postgres
+  redisURL: redis://redis:6379/0
+  kafkaBrokers: redpanda:9092
+
+# Secret with the same keys as .env (POSTGRES/DB passwords, JWT_SECRET,
+# SERVICE_TOKEN_SECRET, ADMIN_TOKEN, PAYMENT_WEBHOOK_SECRET, ANTHROPIC_API_KEY).
+existingSecret: blinkut-secrets
+
+env:
+  LOG_LEVEL: info
+  ACCESS_LOG_SAMPLE: "0.1"
+  EVAL_MODE: "true"
+  MOCK_CONTROLS: "true"
+  RESERVATION_TTL_SECONDS: "300"
+  PAYMENT_WINDOW_SECONDS: "120"
+  OPS_TIMEZONE: Asia/Kolkata
+  OPS_COPILOT_MODEL: claude-opus-5-5
+  GAMEDAY_ENABLED: "true"
+  PROMETHEUS_URL: http://prometheus:9090
+  LOKI_URL: http://loki:3100
+
+# One entry per service. Stateless services scale horizontally; the outbox
+# relays elect one leader per service through a Postgres advisory lock.
+services:
+  gateway:
+    replicas: 2
+    public: true
+    resources: { requests: { cpu: 250m, memory: 64Mi }, limits: { memory: 256Mi } }
+    autoscale: { min: 2, max: 10, cpu: 70 }
+  inventory:
+    replicas: 2
+    database: inventory
+    resources: { requests: { cpu: 250m, memory: 64Mi }, limits: { memory: 256Mi } }
+  checkout:
+    replicas: 2
+    database: checkout
+    resources: { requests: { cpu: 250m, memory: 64Mi }, limits: { memory: 256Mi } }
+  catalog:
+    replicas: 2
+    database: catalog
+    resources: { requests: { cpu: 200m, memory: 64Mi }, limits: { memory: 256Mi } }
+    autoscale: { min: 2, max: 10, cpu: 70 }
+  payment-mock:
+    replicas: 1
+    resources: { requests: { cpu: 100m, memory: 32Mi }, limits: { memory: 128Mi } }
+  notification-worker:
+    replicas: 1
+    database: notification
+    resources: { requests: { cpu: 100m, memory: 32Mi }, limits: { memory: 128Mi } }
+  ops-copilot:
+    replicas: 1
+    resources: { requests: { cpu: 100m, memory: 32Mi }, limits: { memory: 128Mi } }
+
+ingress:
+  enabled: true
+  className: nginx
+  host: blinkut.example.com
+  tls: true

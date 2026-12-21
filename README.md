@@ -24,7 +24,7 @@ correlated logs, RED metrics and an **AI ops copilot**.
 | G2 | Dead-letter queue with a replay tool | Done | `internal/platform/kafka`, `cmd/dlq-replay` |
 | B1 | Fulfil from the nearest store with stock | Done | `POST /api/cart/reserve-nearest` |
 | B2 | Restock suggestions from sales velocity | Done | `GET /api/stores/{id}/restock-suggestions` |
-| B3 | Kubernetes / Helm | Planned | |
+| B3 | Kubernetes / Helm | Chart written and validated (helm lint, kubeconform); the live link runs Compose | `deploy/helm/blinkut` |
 
 ## Run it locally
 

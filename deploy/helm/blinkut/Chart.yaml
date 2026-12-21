@@ -1,0 +1,6 @@
+apiVersion: v2
+name: blinkut
+description: Blinkut flash-sale backend (gateway, inventory, checkout, catalog, payment mock, notification worker, ops copilot)
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

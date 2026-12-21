@@ -1,0 +1,18 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: blinkut-env
+  labels: {{- include "blinkut.labels" . | nindent 4 }}
+data:
+  KAFKA_BROKERS: {{ .Values.infra.kafkaBrokers | quote }}
+  REDIS_URL: {{ .Values.infra.redisURL | quote }}
+  INVENTORY_URL: http://inventory:8080
+  CHECKOUT_URL: http://checkout:8080
+  CATALOG_URL: http://catalog:8080
+  PAYMENT_URL: http://payment-mock:8080
+  OPS_URL: http://ops-copilot:8080
+  GATEWAY_URL: http://gateway:8080
+  WEBHOOK_URL: http://gateway:8080/api/payments/webhook
+  {{- range $k, $v := .Values.env }}
+  {{ $k }}: {{ $v | quote }}
+  {{- end }}
