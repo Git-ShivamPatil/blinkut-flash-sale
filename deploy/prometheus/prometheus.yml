@@ -12,8 +12,19 @@ scrape_configs:
     static_configs:
       - targets: ["redpanda:9644"]
 
-  # Application services expose RED metrics on /metrics (port 9100 inside the
-  # compose network). Targets are added as the services land.
+  # Every application service serves RED metrics on :8080/metrics inside the
+  # compose network (Caddy blocks /metrics from the outside).
   - job_name: services
     static_configs:
-      - targets: []
+      - targets: ["gateway:8080"]
+        labels: { service: gateway }
+      - targets: ["inventory:8080"]
+        labels: { service: inventory }
+      - targets: ["checkout:8080"]
+        labels: { service: checkout }
+      - targets: ["catalog:8080"]
+        labels: { service: catalog }
+      - targets: ["payment-mock:8080"]
+        labels: { service: payment-mock }
+      - targets: ["notification-worker:8080"]
+        labels: { service: notification-worker }

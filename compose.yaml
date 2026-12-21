@@ -18,6 +18,24 @@ x-logging: &logging
       max-size: "20m"
       max-file: "5"
 
+# Settings every application service shares.
+x-app: &app
+  image: blinkut-app:dev
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options:
+      max-size: "20m"
+      max-file: "5"
+
+x-app-env: &app-env
+  LOG_LEVEL: ${LOG_LEVEL:-info}
+  KAFKA_BROKERS: redpanda:9092
+  REDIS_URL: redis://redis:6379/0
+  SERVICE_TOKEN_SECRET: ${SERVICE_TOKEN_SECRET:?set SERVICE_TOKEN_SECRET in .env}
+  RESERVATION_TTL_SECONDS: ${RESERVATION_TTL_SECONDS:-300}
+  PAYMENT_WINDOW_SECONDS: ${PAYMENT_WINDOW_SECONDS:-120}
+
 services:
   postgres:
     image: postgres:18.7-alpine
@@ -173,6 +191,53 @@ services:
       - prometheus
       - loki
 
+  # ---------------- application services ----------------
+
+  inventory:
+    <<: *app
+    build: .
+    command: ["/app/inventory"]
+    environment:
+      <<: *app-env
+      INVENTORY_DATABASE_URL: postgres://inventory:${INVENTORY_DB_PASSWORD}@postgres:5432/inventory?sslmode=disable
+      DB_MAX_CONNS: ${INVENTORY_DB_MAX_CONNS:-40}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redpanda-init:
+        condition: service_completed_successfully
+
+  gateway:
+    <<: *app
+    command: ["/app/gateway"]
+    environment:
+      <<: *app-env
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-}
+      EVAL_MODE: ${EVAL_MODE:-false}
+      INVENTORY_URL: http://inventory:8080
+      CHECKOUT_URL: http://checkout:8080
+      CATALOG_URL: http://catalog:8080
+      OPS_URL: ${OPS_URL:-}
+    depends_on:
+      - inventory
+      - redis
+
+  caddy:
+    image: caddy:2.11-alpine
+    restart: unless-stopped
+    <<: *logging
+    environment:
+      PUBLIC_HOST: ${PUBLIC_HOST:-:80}
+    ports:
+      - "${HTTP_PORT:-8000}:80"
+      - "${HTTPS_PORT:-8443}:443"
+    volumes:
+      - ./deploy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddydata:/data
+    depends_on:
+      - gateway
+
 volumes:
   pgdata:
   redpandadata:
@@ -180,3 +245,4 @@ volumes:
   lokidata:
   alloydata:
   grafanadata:
+  caddydata:

@@ -1,0 +1,169 @@
+package gateway
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/Git-ShivamPatil/blinkut-flash-sale/internal/platform/auth"
+	"github.com/Git-ShivamPatil/blinkut-flash-sale/internal/platform/httpx"
+	"github.com/Git-ShivamPatil/blinkut-flash-sale/internal/platform/logx"
+	"github.com/Git-ShivamPatil/blinkut-flash-sale/internal/platform/reqctx"
+)
+
+type evalSetupRequest struct {
+	StoreID   string `json:"store_id"`
+	ProductID string `json:"product_id"`
+	Stock     *int64 `json:"stock"`
+	Users     *int   `json:"users"`
+	// Optional product data for demos; ignored when the product exists.
+	Name    string `json:"name,omitempty"`
+	Price   int64  `json:"price,omitempty"`
+	IsFlash bool   `json:"is_flash,omitempty"`
+}
+
+type evalUser struct {
+	ID    string `json:"id"`
+	Token string `json:"token"`
+}
+
+const maxEvalUsers = 20000
+
+// handleEvalSetup is the evaluation hook from the brief:
+// POST /api/eval/setup {"store_id","product_id","stock","users"}
+// seeds exactly that stock and returns {"users":[{"id","token"}]}.
+// It exists only when EVAL_MODE=true.
+func (g *Gateway) handleEvalSetup(w http.ResponseWriter, r *http.Request) {
+	if !g.cfg.EvalMode {
+		httpx.Err(w, r, http.StatusNotFound, "NOT_FOUND", "not found")
+		return
+	}
+	if g.rateLimited(w, r, "ip:"+clientIP(r)+":eval", g.cfg.Limits.EvalPerIP) {
+		return
+	}
+	var req evalSetupRequest
+	if err := httpx.DecodeJSON(r, &req, 16<<10); err != nil {
+		httpx.Err(w, r, http.StatusBadRequest, "INVALID_REQUEST", err.Error())
+		return
+	}
+	switch {
+	case req.StoreID == "" || len(req.StoreID) > 64 || strings.TrimSpace(req.StoreID) != req.StoreID:
+		httpx.Err(w, r, http.StatusBadRequest, "INVALID_REQUEST", "store_id is required (at most 64 characters)")
+		return
+	case req.ProductID == "" || len(req.ProductID) > 64 || strings.TrimSpace(req.ProductID) != req.ProductID:
+		httpx.Err(w, r, http.StatusBadRequest, "INVALID_REQUEST", "product_id is required (at most 64 characters)")
+		return
+	case req.Stock == nil || *req.Stock < 0 || *req.Stock > 10_000_000:
+		httpx.Err(w, r, http.StatusBadRequest, "INVALID_REQUEST", "stock must be between 0 and 10,000,000")
+		return
+	case req.Users != nil && (*req.Users < 0 || *req.Users > maxEvalUsers):
+		httpx.Err(w, r, http.StatusBadRequest, "INVALID_REQUEST", fmt.Sprintf("users must be between 0 and %d", maxEvalUsers))
+		return
+	}
+	users := 0
+	if req.Users != nil {
+		users = *req.Users
+	}
+
+	seed := map[string]any{"store_id": req.StoreID, "product_id": req.ProductID, "stock": *req.Stock}
+	if req.Name != "" || req.Price > 0 || req.IsFlash {
+		seed["product"] = map[string]any{"name": req.Name, "price": req.Price, "is_flash": req.IsFlash}
+	}
+	var seeded struct {
+		Stock struct {
+			Epoch int64 `json:"epoch"`
+		} `json:"stock"`
+	}
+	status, err := g.callInternal(r.Context(), g.cfg.Inventory, http.MethodPost, "/internal/seed", seed, &seeded)
+	if err != nil || status != http.StatusOK {
+		logx.From(r.Context()).Error("eval seed failed", "status", status, "error", fmt.Sprint(err))
+		httpx.WriteError(w, r, http.StatusServiceUnavailable, httpx.Error{
+			Error: "UNAVAILABLE", Message: "could not seed stock", RetryAfterSeconds: 1,
+		})
+		return
+	}
+
+	out := make([]evalUser, users)
+	for i := range out {
+		id := "u_" + reqctx.NewID()
+		tok, err := g.cfg.Clients.Issue(id, g.cfg.EvalTokenTTL)
+		if err != nil {
+			httpx.Err(w, r, http.StatusInternalServerError, "INTERNAL", "could not issue tokens")
+			return
+		}
+		out[i] = evalUser{ID: id, Token: tok}
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"users":       out,
+		"store_id":    req.StoreID,
+		"product_id":  req.ProductID,
+		"stock":       *req.Stock,
+		"stock_epoch": seeded.Stock.Epoch,
+	})
+}
+
+// handleEvalAudit returns the inventory audit for one product at one store:
+// counters, the reservations behind them, and the oversold count (always 0).
+func (g *Gateway) handleEvalAudit(w http.ResponseWriter, r *http.Request) {
+	if !g.cfg.EvalMode {
+		httpx.Err(w, r, http.StatusNotFound, "NOT_FOUND", "not found")
+		return
+	}
+	store, product := r.URL.Query().Get("store_id"), r.URL.Query().Get("product_id")
+	if store == "" || product == "" {
+		httpx.Err(w, r, http.StatusBadRequest, "INVALID_REQUEST", "store_id and product_id are required")
+		return
+	}
+	var audit json.RawMessage
+	path := "/internal/stock/" + url.PathEscape(store) + "/" + url.PathEscape(product) + "/audit"
+	status, err := g.callInternal(r.Context(), g.cfg.Inventory, http.MethodGet, path, nil, &audit)
+	if err != nil {
+		httpx.WriteError(w, r, http.StatusServiceUnavailable, httpx.Error{Error: "UNAVAILABLE", Message: "inventory unavailable", RetryAfterSeconds: 1})
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write(audit)
+}
+
+// callInternal makes a service-to-service JSON call.
+func (g *Gateway) callInternal(ctx context.Context, u *Upstream, method, path string, in, out any) (int, error) {
+	var body io.Reader
+	if in != nil {
+		b, err := json.Marshal(in)
+		if err != nil {
+			return 0, err
+		}
+		body = bytes.NewReader(b)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, method, u.URL.String()+path, body)
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(reqctx.HeaderCorrelationID, reqctx.CorrelationID(ctx))
+	tok, err := g.cfg.Services.TokenFor(u.Name)
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set(auth.HeaderServiceToken, tok)
+	resp, err := g.tbuf.rt.RoundTrip(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	if out != nil {
+		if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(out); err != nil && err != io.EOF {
+			return resp.StatusCode, err
+		}
+	}
+	return resp.StatusCode, nil
+}

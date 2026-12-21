@@ -81,6 +81,9 @@ var (
 type InsufficientError struct{ Available int64 }
 
 func (e *InsufficientError) Error() string {
+	if e.Available == 1 {
+		return "only 1 unit left"
+	}
 	return fmt.Sprintf("only %d units left", e.Available)
 }
 

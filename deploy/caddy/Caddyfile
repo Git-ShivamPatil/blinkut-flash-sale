@@ -1,0 +1,10 @@
+# Public entry. PUBLIC_HOST is a domain (HTTPS via Let's Encrypt) or ":80".
+{$PUBLIC_HOST::80} {
+	encode zstd gzip
+
+	# Metrics and internal endpoints never leave the compose network.
+	@private path /metrics /internal/*
+	respond @private 404
+
+	reverse_proxy gateway:8080
+}
