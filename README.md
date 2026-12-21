@@ -89,8 +89,9 @@ For demos, `X-Mock-Payment` on checkout asks the mock for an outcome: `succeed`,
 | What | Command | Covers |
 | --- | --- | --- |
 | Unit + integration (real Postgres) | `TEST_PG_ADMIN_URL=postgres://postgres:<pw>@localhost:5432/postgres go test -race ./...` | 20 rounds of 2,000 concurrent reserves on 100 units (no oversell, no undersell), TTL, holds, epochs, idempotency, webhook signatures, time parsing |
-| Conformance (black box, grader-style) | `python3 scripts/conformance.py --base $BASE --admin-token $ADMIN_TOKEN [--slow]` | 43 checks: the contract, saga outcomes, a 300-user hammer, idempotency race, catalog freshness, replay; `--slow` adds timeout and late-success refund |
+| Conformance (black box, grader-style) | `python3 scripts/conformance.py --base $BASE --admin-token $ADMIN_TOKEN [--slow]` | 43 checks (47 with `--slow`): the contract, saga outcomes, a 300-user hammer, idempotency race, catalog freshness, replay; `--slow` adds timeout and late-success refund |
 | Chaos (G1) | `python3 scripts/chaos_kill_consumer.py --base $BASE` | SIGKILLs the catalog projector and the notification worker during 300 purchases |
+| Chaos (M5) | `python3 scripts/chaos_inventory_down.py --base $BASE` | Stops inventory: catalog keeps answering from the read model; reserve fails fast with 503 + Retry-After; recovery |
 | Load (M6) | `k6 run -e BASE_URL=$BASE [-e PROFILE=smoke] loadtest/flash-sale.js` | Browse + buy at up to 3,000 req/s, then a stock audit; fails unless oversell is 0 |
 | DLQ replay (G2) | `go run ./cmd/dlq-replay -topic order.events.v1.dlq -list` | List, then `-group <consumer>` to replay |
 
