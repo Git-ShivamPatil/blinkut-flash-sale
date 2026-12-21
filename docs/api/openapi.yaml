@@ -46,6 +46,21 @@ paths:
       parameters:
         - $ref: "#/components/parameters/StoreId"
         - $ref: "#/components/parameters/CorrelationId"
+        - name: limit
+          in: query
+          required: false
+          description: Products per page (keyset pagination by product_id).
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 2000
+            default: 500
+        - name: cursor
+          in: query
+          required: false
+          description: The `next_cursor` of the previous page.
+          schema:
+            type: string
         - name: If-None-Match
           in: header
           required: false
@@ -803,6 +818,10 @@ components:
           description: Time of the newest event applied to this store's read model.
         stale:
           type: boolean
+          description: True when Postgres was unavailable and the last good page was served.
+        next_cursor:
+          type: string
+          description: Present when more products follow; pass it as `cursor`.
 
     ProductView:
       type: object

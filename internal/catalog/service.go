@@ -42,10 +42,11 @@ type ProductView struct {
 
 // StorePage is the GET /api/stores/{storeId}/products body.
 type StorePage struct {
-	StoreID  string        `json:"store_id"`
-	Products []ProductView `json:"products"`
-	AsOf     time.Time     `json:"as_of"`
-	Stale    bool          `json:"stale"`
+	StoreID    string        `json:"store_id"`
+	Products   []ProductView `json:"products"`
+	AsOf       time.Time     `json:"as_of"`
+	Stale      bool          `json:"stale"`
+	NextCursor string        `json:"next_cursor,omitempty"`
 }
 
 // Service serves the catalog and runs its projector.
@@ -143,31 +144,58 @@ func (s *Service) Routes(mux *http.ServeMux, svcAuth *auth.Services) {
 	mux.Handle("GET /internal/status", svcAuth.Require("gateway", "ops-copilot")(http.HandlerFunc(s.handleStatus)))
 }
 
+const (
+	defaultPageSize = 500
+	maxPageSize     = 2000
+)
+
 func (s *Service) handleStore(w http.ResponseWriter, r *http.Request) {
 	store := r.PathValue("storeId")
 	if store == "" || len(store) > 64 {
 		httpx.Err(w, r, http.StatusBadRequest, "INVALID_REQUEST", "bad store id")
 		return
 	}
-	page, gen, ok := s.cache.Get(r.Context(), store)
-	if !ok {
-		var err error
-		page, err = s.render(r.Context(), store)
+	limit := queryInt(r, "limit", defaultPageSize, 1, maxPageSize)
+	cursor := r.URL.Query().Get("cursor")
+	if len(cursor) > 64 {
+		httpx.Err(w, r, http.StatusBadRequest, "INVALID_REQUEST", "bad cursor")
+		return
+	}
+	key := store + "|" + cursor + "|" + strconv.Itoa(limit)
+
+	page, state := s.cache.lookupL1(key)
+	switch state {
+	case l1Fresh:
+		cacheLookups.WithLabelValues("l1").Inc()
+	case l1StaleUsable:
+		// Serve the slightly old page now; one background load refreshes it.
+		cacheLookups.WithLabelValues("l1_stale").Inc()
+		if s.cache.startRefresh(key) {
+			go func() {
+				defer s.cache.endRefresh(key)
+				ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+				defer cancel()
+				_, _, _ = s.cache.flight.Do(key, func() (any, error) { return s.load(ctx, store, cursor, limit, key) })
+			}()
+		}
+	default:
+		// Concurrent misses for the same page share one load.
+		v, err, _ := s.cache.flight.Do(key, func() (any, error) { return s.load(r.Context(), store, cursor, limit, key) })
 		switch {
 		case errors.Is(err, errNoStore):
 			httpx.Err(w, r, http.StatusNotFound, "NOT_FOUND", "unknown store")
 			return
 		case err != nil:
 			// Postgres is unavailable: serve the last good page, marked stale.
-			if fb, ok := s.cache.Fallback(r.Context(), store); ok {
-				page = markStale(fb)
-			} else {
+			fb, ok := s.cache.Fallback(r.Context(), key)
+			if !ok {
 				logx.From(r.Context()).Error("catalog read failed", "store_id", store, "error", err.Error())
 				httpx.WriteError(w, r, http.StatusServiceUnavailable, httpx.Error{Error: "UNAVAILABLE", Message: "catalog temporarily unavailable", RetryAfterSeconds: 1})
 				return
 			}
+			page = markStale(fb)
 		default:
-			s.cache.Put(r.Context(), store, gen, page)
+			page = v.(Page)
 		}
 	}
 	w.Header().Set("ETag", page.ETag)
@@ -180,14 +208,32 @@ func (s *Service) handleStore(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(page.Body)
 }
 
+// load fills a page from Redis or, failing that, from Postgres.
+func (s *Service) load(ctx context.Context, store, cursor string, limit int, key string) (Page, error) {
+	gen := s.cache.gen(ctx, store)
+	if p, ok := s.cache.getL2(ctx, key, gen); ok {
+		cacheLookups.WithLabelValues("l2").Inc()
+		s.cache.fillL1(store, key, gen, p)
+		return p, nil
+	}
+	p, err := s.render(ctx, store, cursor, limit)
+	if err != nil {
+		return Page{}, err
+	}
+	s.cache.Put(ctx, store, key, gen, p)
+	return p, nil
+}
+
 var errNoStore = errors.New("store not found")
 
-func (s *Service) render(ctx context.Context, store string) (Page, error) {
+func (s *Service) render(ctx context.Context, store, cursor string, limit int) (Page, error) {
 	cacheLookups.WithLabelValues("db").Inc()
+	// Keyset pagination: stable and cheap however large a store's catalog is.
 	rows, err := s.pool.Query(ctx, `
 		SELECT product_id, coalesce(name, product_id), coalesce(price, 0), coalesce(currency, 'INR'), is_flash,
 		       available, reserved, sold, total, version, as_of
-		  FROM store_products WHERE store_id = $1 ORDER BY product_id`, store)
+		  FROM store_products WHERE store_id = $1 AND product_id > $2
+		 ORDER BY product_id LIMIT $3`, store, cursor, limit+1)
 	if err != nil {
 		return Page{}, err
 	}
@@ -208,7 +254,11 @@ func (s *Service) render(ctx context.Context, store string) (Page, error) {
 	if err := rows.Err(); err != nil {
 		return Page{}, err
 	}
-	if len(page.Products) == 0 {
+	if len(page.Products) > limit {
+		page.Products = page.Products[:limit]
+		page.NextCursor = page.Products[limit-1].ProductID
+	}
+	if len(page.Products) == 0 && cursor == "" {
 		return Page{}, errNoStore
 	}
 	return toPage(page)
