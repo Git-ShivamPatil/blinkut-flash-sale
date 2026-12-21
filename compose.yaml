@@ -224,6 +224,31 @@ services:
       redpanda-init:
         condition: service_completed_successfully
 
+  catalog:
+    <<: *app
+    command: ["/app/catalog"]
+    environment:
+      <<: *app-env
+      CATALOG_DATABASE_URL: postgres://catalog:${CATALOG_DB_PASSWORD}@postgres:5432/catalog?sslmode=disable
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redpanda-init:
+        condition: service_completed_successfully
+
+  notification-worker:
+    <<: *app
+    command: ["/app/notification-worker"]
+    environment:
+      <<: *app-env
+      NOTIFICATION_DATABASE_URL: postgres://notification:${NOTIFICATION_DB_PASSWORD}@postgres:5432/notification?sslmode=disable
+      CHAOS_NOTIFY_FAIL_RATE: ${CHAOS_NOTIFY_FAIL_RATE:-0}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redpanda-init:
+        condition: service_completed_successfully
+
   payment-mock:
     <<: *app
     command: ["/app/payment-mock"]
@@ -256,6 +281,7 @@ services:
     depends_on:
       - inventory
       - checkout
+      - catalog
       - redis
 
   caddy:

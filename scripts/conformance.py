@@ -258,6 +258,55 @@ def test_idempotency_race(base):
     check("each request got the order, 409 in-progress or 429 shed", set(statuses) <= {201, 409, 429}, str(statuses))
 
 
+def catalog_product(base, store, product):
+    s, body, h = call(base, "GET", f"/api/stores/{store}/products")
+    if s != 200 or not isinstance(body, dict):
+        return None, h
+    for p in body.get("products", []):
+        if p.get("product_id") == product:
+            return p, h
+    return None, h
+
+
+def wait_catalog(base, store, product, pred, timeout=10):
+    start = time.time()
+    while time.time() - start < timeout:
+        p, _ = catalog_product(base, store, product)
+        if p is not None and pred(p):
+            return p, time.time() - start
+        time.sleep(0.1)
+    return None, timeout
+
+
+def test_catalog(base):
+    print("\n== Catalog read model (CQRS)")
+    store, product, us = setup(base, stock=10, users=1)
+    p, lag = wait_catalog(base, store, product, lambda p: p.get("available") == 10)
+    check("seeded product appears in the catalog within seconds", p is not None, f"after {lag:.2f}s")
+    s, r, _ = reserve(base, us[0]["token"], store, product, 3)
+    p, lag = wait_catalog(base, store, product, lambda p: p.get("available") == 7)
+    check(f"catalog reflects a reservation within 2 s (took {lag:.2f}s)", p is not None and lag < 2, f"{p} after {lag:.2f}s")
+    check("product shows available, stock, reserved and sold", p is not None and p.get("stock") == 7 and p.get("reserved") == 3, str(p))
+    s, body, h = call(base, "GET", f"/api/stores/{store}/products")
+    etag = h.get("ETag") or h.get("Etag")
+    s2, _, _ = call(base, "GET", f"/api/stores/{store}/products", headers={"If-None-Match": etag or ""})
+    check("catalog supports ETag / 304", etag and s2 == 304, f"etag={etag} status={s2}")
+    s, body, _ = call(base, "GET", "/api/stores/unknown-" + uuid.uuid4().hex[:6] + "/products")
+    check("unknown store is 404", s == 404, f"{s}")
+
+
+def test_replay(base, admin_token):
+    print("\n== Replay the read model from events")
+    store, product, us = setup(base, stock=8, users=1)
+    reserve(base, us[0]["token"], store, product, 2)
+    before, _ = wait_catalog(base, store, product, lambda p: p.get("available") == 6)
+    s, body, _ = call(base, "POST", "/api/admin/catalog/replay", headers={"X-Admin-Token": admin_token})
+    check("replay accepted", s == 202, f"{s} {body}")
+    after, took = wait_catalog(base, store, product, lambda p: p.get("available") == 6, timeout=60)
+    check(f"read model rebuilt from offset 0 matches (took {took:.1f}s)",
+          after is not None and before is not None and after.get("version") == before.get("version"), f"before={before} after={after}")
+
+
 def test_slow(base, window):
     print(f"\n== Timeouts (waits for the payment window, {window}s)")
     store, product, us = setup(base, stock=2, users=2)
@@ -284,6 +333,7 @@ def main():
     ap.add_argument("--base", default="http://localhost:8000")
     ap.add_argument("--slow", action="store_true", help="also run tests that wait for the payment window")
     ap.add_argument("--window", type=int, default=120)
+    ap.add_argument("--admin-token", default="", help="runs the replay test when given")
     args = ap.parse_args()
     base = args.base.rstrip("/")
 
@@ -294,6 +344,9 @@ def main():
     test_saga(base)
     test_hammer(base)
     test_idempotency_race(base)
+    test_catalog(base)
+    if args.admin_token:
+        test_replay(base, args.admin_token)
     if args.slow:
         test_slow(base, args.window)
 

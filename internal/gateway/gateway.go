@@ -103,6 +103,8 @@ func New(cfg Config, mux *http.ServeMux) *Gateway {
 	// Evaluation hook.
 	mux.HandleFunc("POST /api/eval/setup", g.handleEvalSetup)
 	mux.HandleFunc("GET /api/eval/audit", g.handleEvalAudit)
+
+	g.registerAdmin(mux)
 	return g
 }
 

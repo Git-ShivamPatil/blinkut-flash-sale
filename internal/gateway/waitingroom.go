@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
+
+	"github.com/Git-ShivamPatil/blinkut-flash-sale/internal/platform/rediskeys"
 )
 
 // admitScript is a virtual waiting room for one flash product.
@@ -92,17 +94,13 @@ func (w *WaitingRoom) Admit(ctx context.Context, storeID, productID, userID stri
 	return Admission{Position: res[1], RetryAfter: int(res[2]), Ticket: res[3]}
 }
 
-// FlashSetKey is the Redis set of flash product ids. The catalog projector
-// keeps it in sync with product data.
-const FlashSetKey = "catalog:flash_products"
-
 // isFlash checks the flash product set, cached in memory for one second.
 func (w *WaitingRoom) isFlash(ctx context.Context, productID string) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if time.Since(w.flashRead) > time.Second {
 		cctx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
-		members, err := w.rdb.SMembers(cctx, FlashSetKey).Result()
+		members, err := w.rdb.SMembers(cctx, rediskeys.FlashProducts).Result()
 		cancel()
 		if err == nil {
 			next := make(map[string]bool, len(members))
