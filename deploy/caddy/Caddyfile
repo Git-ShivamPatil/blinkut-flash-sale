@@ -3,8 +3,39 @@
 	encode zstd gzip
 
 	# Metrics and internal endpoints never leave the compose network.
-	@private path /metrics /internal/*
-	respond @private 404
+	handle /metrics {
+		respond 404
+	}
+	handle /internal/* {
+		respond 404
+	}
 
-	reverse_proxy gateway:8080
+	# Landing page, API reference and the specs.
+	handle / {
+		root * /srv/site
+		rewrite * /index.html
+		file_server
+	}
+	handle /docs {
+		root * /srv/site
+		rewrite * /docs.html
+		file_server
+	}
+	handle /openapi.yaml {
+		root * /srv/docs/api
+		file_server
+	}
+	handle /asyncapi.yaml {
+		root * /srv/docs/events
+		file_server
+	}
+
+	# Read-only dashboard (anonymous viewer); Grafana serves from /grafana.
+	handle /grafana* {
+		reverse_proxy grafana:3000
+	}
+
+	handle {
+		reverse_proxy gateway:8080
+	}
 }
