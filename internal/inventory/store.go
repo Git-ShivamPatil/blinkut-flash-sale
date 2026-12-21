@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -406,6 +407,13 @@ func (s *Store) Release(ctx context.Context, tx pgx.Tx, id, userID, reason strin
 // ExpireDue releases up to limit reservations whose TTL passed and that
 // never reached checkout. SKIP LOCKED lets several sweepers (or a sweeper
 // and live traffic) work without waiting on each other.
+//
+// Expiry comes in storms: a flash sale's reservations share the same TTL.
+// The batch is grouped by product, so each product's stock row is updated
+// once per batch (by the sum of its units) instead of once per reservation;
+// stock rows are locked in sorted order so concurrent sweepers cannot
+// deadlock. Every reservation still gets its own released event; events of
+// one product carry the same snapshot.
 func (s *Store) ExpireDue(ctx context.Context, limit int) ([]Reservation, error) {
 	var expired []Reservation
 	err := pg.InTx(ctx, s.pool, func(tx pgx.Tx) error {
@@ -423,42 +431,90 @@ func (s *Store) ExpireDue(ctx context.Context, limit int) ([]Reservation, error)
 		if err != nil {
 			return err
 		}
-		type due struct {
-			r     Reservation
-			epoch int64
+		type group struct {
+			storeID, productID string
+			epoch              int64
+			units              int64
+			members            []Reservation
 		}
-		var list []due
+		groups := map[string]*group{}
+		var expiredIDs, voidedIDs []string
 		for rows.Next() {
-			var d due
-			if err := rows.Scan(&d.r.ID, &d.r.StoreID, &d.r.ProductID, &d.r.UserID, &d.r.Qty, &d.r.Status,
-				&d.r.OrderID, &d.r.ReleaseReason, &d.r.ExpiresAt, &d.r.HoldUntil, &d.r.CreatedAt, &d.r.Epoch, &d.epoch); err != nil {
+			var r Reservation
+			var currentEpoch int64
+			if err := rows.Scan(&r.ID, &r.StoreID, &r.ProductID, &r.UserID, &r.Qty, &r.Status,
+				&r.OrderID, &r.ReleaseReason, &r.ExpiresAt, &r.HoldUntil, &r.CreatedAt, &r.Epoch, &currentEpoch); err != nil {
 				rows.Close()
 				return err
 			}
-			list = append(list, d)
+			if r.Epoch != currentEpoch {
+				// From before a re-seed: its units are not part of today's stock.
+				r.Status, r.ReleaseReason = StatusVoided, ReasonReseeded
+				voidedIDs = append(voidedIDs, r.ID)
+				expired = append(expired, r)
+				continue
+			}
+			r.Status, r.ReleaseReason = StatusExpired, ReasonTTLExpired
+			key := r.StoreID + "\x00" + r.ProductID
+			g, ok := groups[key]
+			if !ok {
+				g = &group{storeID: r.StoreID, productID: r.ProductID, epoch: r.Epoch}
+				groups[key] = g
+			}
+			g.units += int64(r.Qty)
+			g.members = append(g.members, r)
+			expiredIDs = append(expiredIDs, r.ID)
 		}
 		rows.Close()
 		if err := rows.Err(); err != nil {
 			return err
 		}
-		for _, d := range list {
-			r := d.r
-			snap, err := returnUnits(ctx, tx, &r, d.epoch, StatusExpired, ReasonTTLExpired)
+		if len(voidedIDs) > 0 {
+			if _, err := tx.Exec(ctx, `UPDATE reservations SET status = 'VOIDED', release_reason = 'RESEEDED', updated_at = now()
+				WHERE reservation_id = ANY($1::uuid[])`, voidedIDs); err != nil {
+				return err
+			}
+		}
+		if len(expiredIDs) == 0 {
+			return nil
+		}
+		if _, err := tx.Exec(ctx, `UPDATE reservations SET status = 'EXPIRED', release_reason = 'TTL_EXPIRED', updated_at = now()
+			WHERE reservation_id = ANY($1::uuid[])`, expiredIDs); err != nil {
+			return err
+		}
+
+		keys := make([]string, 0, len(groups))
+		for k := range groups {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		var evs []events.Event
+		for _, k := range keys {
+			g := groups[k]
+			snap, err := scanSnapshot(tx.QueryRow(ctx, `
+				UPDATE stock
+				   SET available = available + $3,
+				       reserved  = reserved - $3,
+				       version   = version + 1,
+				       updated_at = now()
+				 WHERE store_id = $1 AND product_id = $2 AND epoch = $4
+				RETURNING `+snapshotCols, g.storeID, g.productID, g.units, g.epoch))
+			if errors.Is(err, pgx.ErrNoRows) {
+				continue // re-seeded meanwhile: those units are gone with the old epoch
+			}
 			if err != nil {
 				return err
 			}
-			if snap != nil {
-				ev, err := reservationEvent(ctx, events.ReservationReleased, r, ReasonTTLExpired, *snap)
+			for _, r := range g.members {
+				ev, err := reservationEvent(ctx, events.ReservationReleased, r, ReasonTTLExpired, snap)
 				if err != nil {
 					return err
 				}
-				if err := outbox.Insert(ctx, tx, ev); err != nil {
-					return err
-				}
+				evs = append(evs, ev)
 			}
-			expired = append(expired, r)
+			expired = append(expired, g.members...)
 		}
-		return nil
+		return outbox.Insert(ctx, tx, evs...)
 	})
 	return expired, err
 }
@@ -510,12 +566,28 @@ func (s *Store) Seed(ctx context.Context, storeID, productID string, units int64
 		return Snapshot{}, err
 	}
 	// Mark reservations from older epochs as voided. This is bookkeeping
-	// only: the epoch check already stops them from touching the new stock,
-	// so it runs in its own transaction and never blocks the seed.
-	_, _ = s.pool.Exec(ctx, `UPDATE reservations SET status = 'VOIDED', release_reason = 'RESEEDED', updated_at = now()
-		WHERE store_id = $1 AND product_id = $2 AND epoch < $3 AND status IN ('RESERVED', 'CHECKOUT_PENDING')`,
-		storeID, productID, snap.Epoch)
+	// only: the epoch check already stops them from touching the new stock.
+	// It runs after the seed, in batches, so re-seeding a product that had
+	// millions of open reservations neither slows the seed nor holds long
+	// locks.
+	go s.voidOldEpochs(context.WithoutCancel(ctx), storeID, productID, snap.Epoch)
 	return snap, nil
+}
+
+func (s *Store) voidOldEpochs(ctx context.Context, storeID, productID string, epoch int64) {
+	for {
+		tag, err := s.pool.Exec(ctx, `
+			UPDATE reservations SET status = 'VOIDED', release_reason = 'RESEEDED', updated_at = now()
+			 WHERE reservation_id IN (
+			       SELECT reservation_id FROM reservations
+			        WHERE store_id = $1 AND product_id = $2 AND epoch < $3
+			          AND status IN ('RESERVED', 'CHECKOUT_PENDING')
+			        LIMIT 5000
+			          FOR UPDATE SKIP LOCKED)`, storeID, productID, epoch)
+		if err != nil || tag.RowsAffected() < 5000 {
+			return
+		}
+	}
 }
 
 // StockRow is the stock of one product at one store with its product data.

@@ -5,6 +5,7 @@ import (
 	"context"
 	"net/http"
 	"os"
+	"time"
 
 	"github.com/redis/go-redis/v9"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/Git-ShivamPatil/blinkut-flash-sale/internal/platform/kafka"
 	"github.com/Git-ShivamPatil/blinkut-flash-sale/internal/platform/logx"
 	"github.com/Git-ShivamPatil/blinkut-flash-sale/internal/platform/pg"
+	"github.com/Git-ShivamPatil/blinkut-flash-sale/internal/platform/retention"
 )
 
 const service = "catalog"
@@ -57,6 +59,12 @@ func main() {
 
 	var workers app.Workers
 	workers.Go(func() { cache.Listen(ctx) })
+	workers.Go(func() {
+		retention.Run(ctx, pool, []retention.Rule{
+			{Table: "processed_events", Where: "processed_at < $1", Keep: 7 * 24 * time.Hour},
+			{Table: "sales_minutes", Where: "minute < $1", Keep: 7 * 24 * time.Hour},
+		}, 10*time.Minute)
+	})
 
 	mux := http.NewServeMux()
 	svc.Routes(mux, auth.NewServices(service, config.MustString("SERVICE_TOKEN_SECRET")))

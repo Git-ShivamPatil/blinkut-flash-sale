@@ -15,6 +15,7 @@ import (
 	"github.com/Git-ShivamPatil/blinkut-flash-sale/internal/platform/logx"
 	"github.com/Git-ShivamPatil/blinkut-flash-sale/internal/platform/outbox"
 	"github.com/Git-ShivamPatil/blinkut-flash-sale/internal/platform/pg"
+	"github.com/Git-ShivamPatil/blinkut-flash-sale/internal/platform/retention"
 )
 
 const service = "checkout"
@@ -59,6 +60,14 @@ func main() {
 	workers.Go(func() { svc.RunPaymentRetries(ctx, 2*time.Second) })
 	workers.Go(func() { svc.RunRefunds(ctx, 5*time.Second) })
 	workers.Go(func() { svc.RunRecovery(ctx, 10*time.Second) })
+	workers.Go(func() {
+		retention.Run(ctx, pool, []retention.Rule{
+			{Table: "outbox", Where: "published_at IS NOT NULL AND published_at < $1", Keep: 24 * time.Hour},
+			// Like most payment APIs, an Idempotency-Key is remembered for 24 hours.
+			{Table: "idempotency_keys", Where: "state = 'DONE' AND updated_at < $1", Keep: 24 * time.Hour},
+			{Table: "payment_events", Where: "received_at < $1", Keep: 30 * 24 * time.Hour},
+		}, 10*time.Minute)
+	})
 
 	mux := http.NewServeMux()
 	checkout.Routes(mux, svc, services)

@@ -17,6 +17,7 @@ import (
 	"github.com/Git-ShivamPatil/blinkut-flash-sale/internal/platform/logx"
 	"github.com/Git-ShivamPatil/blinkut-flash-sale/internal/platform/outbox"
 	"github.com/Git-ShivamPatil/blinkut-flash-sale/internal/platform/pg"
+	"github.com/Git-ShivamPatil/blinkut-flash-sale/internal/platform/retention"
 )
 
 const service = "inventory"
@@ -69,18 +70,11 @@ func main() {
 		}
 	})
 	workers.Go(func() {
-		t := time.NewTicker(10 * time.Minute)
-		defer t.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-t.C:
-				if n, err := outbox.Cleanup(ctx, pool, 24*time.Hour); err == nil && n > 0 {
-					log.Info("outbox cleanup", "deleted", n)
-				}
-			}
-		}
+		retention.Run(ctx, pool, []retention.Rule{
+			{Table: "outbox", Where: "published_at IS NOT NULL AND published_at < $1", Keep: 24 * time.Hour},
+			{Table: "processed_events", Where: "processed_at < $1", Keep: 7 * 24 * time.Hour},
+			{Table: "reservations", Where: "status IN ('CONFIRMED', 'RELEASED', 'EXPIRED', 'VOIDED') AND updated_at < $1", Keep: 30 * 24 * time.Hour},
+		}, 10*time.Minute)
 	})
 
 	mux := http.NewServeMux()

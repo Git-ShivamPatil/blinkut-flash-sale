@@ -376,3 +376,68 @@ func TestReserveNearestPicksClosestStoreWithStock(t *testing.T) {
 		t.Fatalf("want sold out everywhere, got %v", err)
 	}
 }
+
+// An expiry storm: thousands of reservations from a flash sale share one
+// TTL. They must all come back, exactly, with one stock update per product
+// per batch rather than one per reservation.
+func TestExpiryStormReturnsEveryUnitWithFewStockWrites(t *testing.T) {
+	svc := newTestService(t, Config{ReservationTTL: time.Second})
+	ctx := context.Background()
+	products := []string{"p1", "p2", "p3"}
+	for _, p := range products {
+		mustSeed(t, svc, "s1", p, 2000)
+	}
+	const perProduct = 1500
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 50)
+	var failed atomic.Int64
+	for _, p := range products {
+		for i := 0; i < perProduct; i++ {
+			wg.Add(1)
+			sem <- struct{}{}
+			go func(p string, i int) {
+				defer wg.Done()
+				defer func() { <-sem }()
+				if _, _, err := svc.Reserve(ctx, ReserveInput{UserID: fmt.Sprintf("u%d", i), StoreID: "s1", ProductID: p, Qty: 1}); err != nil {
+					failed.Add(1)
+				}
+			}(p, i)
+		}
+	}
+	wg.Wait()
+	if failed.Load() != 0 {
+		t.Fatalf("%d reserves failed", failed.Load())
+	}
+	var versionBefore int64
+	_ = svc.Store().pool.QueryRow(ctx, `SELECT version FROM stock WHERE store_id = 's1' AND product_id = 'p1'`).Scan(&versionBefore)
+
+	time.Sleep(1200 * time.Millisecond)
+	total := 0
+	for {
+		n, err := svc.ExpireDue(ctx, expiryBatch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		total += n
+		if n < expiryBatch {
+			break
+		}
+	}
+	if total != perProduct*len(products) {
+		t.Fatalf("expired %d, want %d", total, perProduct*len(products))
+	}
+	for _, p := range products {
+		if a := mustAudit(t, svc, "s1", p); a.Available != 2000 || a.Reserved != 0 {
+			t.Fatalf("%s not fully returned: %+v", p, a)
+		}
+	}
+	var versionAfter, released int64
+	_ = svc.Store().pool.QueryRow(ctx, `SELECT version FROM stock WHERE store_id = 's1' AND product_id = 'p1'`).Scan(&versionAfter)
+	_ = svc.Store().pool.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE event_type = 'inventory.reservation_released'`).Scan(&released)
+	if released != perProduct*int64(len(products)) {
+		t.Fatalf("%d released events, want one per reservation", released)
+	}
+	if writes := versionAfter - versionBefore; writes > 3 {
+		t.Fatalf("%d stock writes for %d expiries of one product; want one per batch", writes, perProduct)
+	}
+}

@@ -14,6 +14,7 @@ import (
 	"github.com/Git-ShivamPatil/blinkut-flash-sale/internal/platform/kafka"
 	"github.com/Git-ShivamPatil/blinkut-flash-sale/internal/platform/logx"
 	"github.com/Git-ShivamPatil/blinkut-flash-sale/internal/platform/pg"
+	"github.com/Git-ShivamPatil/blinkut-flash-sale/internal/platform/retention"
 )
 
 const service = "notification-worker"
@@ -54,6 +55,11 @@ func main() {
 		}
 	})
 	workers.Go(func() { w.RunResends(ctx, 15*time.Second) })
+	workers.Go(func() {
+		retention.Run(ctx, pool, []retention.Rule{
+			{Table: "notifications", Where: "status = 'SENT' AND created_at < $1", Keep: 30 * 24 * time.Hour},
+		}, 10*time.Minute)
+	})
 
 	// Health and metrics only.
 	if err := app.Serve(ctx, service, config.String("HTTP_ADDR", ":8080"), http.NewServeMux(), func(c context.Context) error { return pool.Ping(c) }); err != nil {

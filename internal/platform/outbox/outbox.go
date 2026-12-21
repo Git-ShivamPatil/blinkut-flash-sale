@@ -86,12 +86,19 @@ var (
 
 // Relay publishes committed outbox rows to the broker.
 type Relay struct {
-	Service   string
-	Pool      *pgxpool.Pool
-	Client    *kgo.Client
-	BatchSize int
+	Service string
+	Pool    *pgxpool.Pool
+	Client  *kgo.Client
+	// MinBatch and MaxBatch bound the batch size. The relay starts small for
+	// low latency and doubles the batch while full batches keep coming (a
+	// backlog after a broker outage), so a backlog of millions of rows
+	// drains in large, efficient produce calls.
+	MinBatch, MaxBatch int
 	// Poll is the fallback interval when no NOTIFY arrives.
 	Poll time.Duration
+
+	batch       int
+	lastPending time.Time
 }
 
 // relayLockBase + a hash of the service name is the advisory lock that makes
@@ -101,9 +108,13 @@ const relayLockBase = 9_120_000_000
 
 // Run publishes until ctx is cancelled.
 func (r *Relay) Run(ctx context.Context) {
-	if r.BatchSize <= 0 {
-		r.BatchSize = 500
+	if r.MinBatch <= 0 {
+		r.MinBatch = 500
 	}
+	if r.MaxBatch < r.MinBatch {
+		r.MaxBatch = 5000
+	}
+	r.batch = r.MinBatch
 	if r.Poll <= 0 {
 		r.Poll = 250 * time.Millisecond
 	}
@@ -148,11 +159,14 @@ func (r *Relay) leadAndPublish(ctx context.Context) error {
 	for ctx.Err() == nil {
 		n, err := r.publishBatch(ctx)
 		if err != nil {
+			r.batch = r.MinBatch
 			return err
 		}
-		if n == r.BatchSize {
-			continue // more rows are waiting
+		if n == r.batch {
+			r.batch = min(r.MaxBatch, r.batch*2) // a backlog: take bigger bites
+			continue
 		}
+		r.batch = r.MinBatch
 		// Sleep until a commit notifies us or the poll interval passes.
 		waitCtx, cancel := context.WithTimeout(ctx, r.Poll)
 		_, werr := conn.Conn().WaitForNotification(waitCtx)
@@ -177,7 +191,7 @@ func (r *Relay) publishBatch(ctx context.Context) (int, error) {
 	rows, err := r.Pool.Query(ctx, `
 		SELECT id, topic, msg_key, event_type, envelope, created_at
 		FROM outbox WHERE published_at IS NULL
-		ORDER BY id LIMIT $1`, r.BatchSize)
+		ORDER BY id LIMIT $1`, r.batch)
 	if err != nil {
 		return 0, err
 	}
@@ -234,21 +248,23 @@ func (r *Relay) publishBatch(ctx context.Context) (int, error) {
 		published.WithLabelValues(r.Service, x.eventType).Inc()
 		publishLag.WithLabelValues(r.Service).Observe(now.Sub(x.createdAt).Seconds())
 	}
-	var left int64
-	if err := r.Pool.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE published_at IS NULL`).Scan(&left); err == nil {
-		pending.WithLabelValues(r.Service).Set(float64(left))
-	}
+	r.updatePending(ctx, batch[len(batch)-1].id)
 	return len(batch), nil
 }
 
-// Cleanup deletes published rows older than keep, so the table stays small.
-func Cleanup(ctx context.Context, pool *pgxpool.Pool, keep time.Duration) (int64, error) {
-	tag, err := pool.Exec(ctx, `DELETE FROM outbox WHERE published_at IS NOT NULL AND published_at < now() - $1::interval`,
-		fmt.Sprintf("%d seconds", int(keep.Seconds())))
-	if err != nil {
-		return 0, err
+// updatePending estimates the backlog as (newest id) - (last id published).
+// An exact count(*) over millions of unpublished rows after every batch
+// would make draining a backlog quadratic; the estimate reads one index
+// entry. It is refreshed at most once per second.
+func (r *Relay) updatePending(ctx context.Context, lastPublished int64) {
+	if time.Since(r.lastPending) < time.Second {
+		return
 	}
-	return tag.RowsAffected(), nil
+	r.lastPending = time.Now()
+	var maxID int64
+	if err := r.Pool.QueryRow(ctx, `SELECT coalesce(max(id), 0) FROM outbox`).Scan(&maxID); err == nil {
+		pending.WithLabelValues(r.Service).Set(float64(max(0, maxID-lastPublished)))
+	}
 }
 
 func fnv32(s string) uint32 {

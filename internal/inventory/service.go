@@ -184,6 +184,9 @@ func (s *Service) Seed(ctx context.Context, storeID, productID string, units int
 	return snap, err
 }
 
+// expiryBatch is how many reservations one sweeper transaction expires.
+const expiryBatch = 2000
+
 // RunSweeper expires reservations whose TTL passed, every interval.
 func (s *Service) RunSweeper(ctx context.Context, interval time.Duration) {
 	log := logx.L().With("component", "ttl-sweeper")
@@ -196,7 +199,7 @@ func (s *Service) RunSweeper(ctx context.Context, interval time.Duration) {
 		case <-t.C:
 		}
 		for ctx.Err() == nil {
-			n, err := s.ExpireDue(ctx, 500)
+			n, err := s.ExpireDue(ctx, expiryBatch)
 			if err != nil {
 				if ctx.Err() == nil {
 					log.Error("sweep failed", "error", err.Error())
@@ -206,7 +209,7 @@ func (s *Service) RunSweeper(ctx context.Context, interval time.Duration) {
 			if n > 0 {
 				log.Info("expired reservations", "count", n)
 			}
-			if n < 500 {
+			if n < expiryBatch {
 				break
 			}
 		}
