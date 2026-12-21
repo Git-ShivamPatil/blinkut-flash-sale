@@ -249,6 +249,26 @@ services:
       redpanda-init:
         condition: service_completed_successfully
 
+  ops-copilot:
+    <<: *app
+    command: ["/app/ops-copilot"]
+    environment:
+      <<: *app-env
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPS_COPILOT_MODEL: ${OPS_COPILOT_MODEL:-claude-opus-5-5}
+      OPS_TIMEZONE: ${OPS_TIMEZONE:-Asia/Kolkata}
+      PROMETHEUS_URL: http://prometheus:9090
+      LOKI_URL: http://loki:3100
+      GATEWAY_URL: http://gateway:8080
+      INVENTORY_URL: http://inventory:8080
+      GAMEDAY_ENABLED: ${GAMEDAY_ENABLED:-false}
+      GAMEDAY_START: ${GAMEDAY_START:-20:00}
+      GAMEDAY_DURATION_SECONDS: ${GAMEDAY_DURATION_SECONDS:-480}
+      GAMEDAY_FAULT_FOR_SECONDS: ${GAMEDAY_FAULT_FOR_SECONDS:-120}
+    depends_on:
+      - prometheus
+      - loki
+
   payment-mock:
     <<: *app
     command: ["/app/payment-mock"]
@@ -277,7 +297,7 @@ services:
       INVENTORY_URL: http://inventory:8080
       CHECKOUT_URL: http://checkout:8080
       CATALOG_URL: http://catalog:8080
-      OPS_URL: ${OPS_URL:-}
+      OPS_URL: http://ops-copilot:8080
     depends_on:
       - inventory
       - checkout

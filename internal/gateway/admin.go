@@ -12,6 +12,7 @@ import (
 func (g *Gateway) registerAdmin(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/admin/catalog/replay", g.adminCall(func() *Upstream { return g.cfg.Catalog }, http.MethodPost, "/internal/replay"))
 	mux.HandleFunc("GET /api/admin/catalog/status", g.adminCall(func() *Upstream { return g.cfg.Catalog }, http.MethodGet, "/internal/status"))
+	mux.HandleFunc("POST /api/admin/gameday", g.adminCall(func() *Upstream { return g.cfg.Ops }, http.MethodPost, "/internal/gameday"))
 }
 
 func (g *Gateway) isAdmin(r *http.Request) bool {

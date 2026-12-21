@@ -43,6 +43,7 @@ type Limits struct {
 	PerIP           Limit // anonymous reads and webhooks
 	EvalPerIP       Limit
 	OpsPerIP        Limit
+	MCPPerIP        Limit
 }
 
 // Config wires the gateway.
@@ -97,7 +98,9 @@ func New(cfg Config, mux *http.ServeMux) *Gateway {
 	// AI ops copilot.
 	if cfg.Ops != nil {
 		mux.Handle("POST /api/ops/ask", g.public(l.OpsPerIP, cfg.Ops))
+		mux.Handle("POST /api/ops/mcp", g.public(l.MCPPerIP, cfg.Ops))
 		mux.Handle("GET /api/ops/", g.public(l.PerIP, cfg.Ops))
+		mux.Handle("GET /ops", http.RedirectHandler("/api/ops/", http.StatusFound))
 	}
 
 	// Evaluation hook.

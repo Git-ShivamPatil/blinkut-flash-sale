@@ -28,3 +28,5 @@ scrape_configs:
         labels: { service: payment-mock }
       - targets: ["notification-worker:8080"]
         labels: { service: notification-worker }
+      - targets: ["ops-copilot:8080"]
+        labels: { service: ops-copilot }

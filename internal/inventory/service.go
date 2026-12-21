@@ -45,11 +45,13 @@ type Service struct {
 
 	mu      sync.Mutex
 	soldOut map[string]time.Time // product key -> reuse "sold out" until
+
+	chaos *Chaos
 }
 
 // NewService returns a Service.
 func NewService(store *Store, cfg Config) *Service {
-	return &Service{store: store, cfg: cfg, soldOut: map[string]time.Time{}}
+	return &Service{store: store, cfg: cfg, soldOut: map[string]time.Time{}, chaos: newChaos()}
 }
 
 // Store exposes the underlying store (used by the consumer and tests).
@@ -152,6 +154,7 @@ func (s *Service) ReleaseByUser(ctx context.Context, id, userID string) (Reserva
 
 // HoldForCheckout holds a reservation for an order.
 func (s *Service) HoldForCheckout(ctx context.Context, id, userID, orderID string) (HeldReservation, error) {
+	s.applyHoldChaos(ctx, id)
 	h, err := s.store.HoldForCheckout(ctx, id, userID, orderID, s.cfg.HoldFor)
 	var c *ConflictError
 	if errors.As(err, &c) && c.Code == CodeExpired && h.ID != "" {

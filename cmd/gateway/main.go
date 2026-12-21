@@ -69,6 +69,7 @@ func main() {
 			PerIP:           limit("RL_PER_IP", 2000, 4000),
 			EvalPerIP:       limit("RL_EVAL_PER_IP", 20, 40),
 			OpsPerIP:        limit("RL_OPS_PER_IP", 0.5, 5),
+			MCPPerIP:        limit("RL_MCP_PER_IP", 5, 20),
 		},
 		WaitingRoom: gateway.NewWaitingRoom(rdb,
 			config.Float("WAITING_ROOM_RATE", 200), config.Float("WAITING_ROOM_BURST", 200),
