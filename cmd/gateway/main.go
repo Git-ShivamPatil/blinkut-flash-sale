@@ -32,7 +32,7 @@ func main() {
 	rdb := redis.NewClient(ropts)
 	defer rdb.Close()
 
-	upstream := func(name, envURL, def string, timeout time.Duration, initial, min, max int, target time.Duration) *gateway.Upstream {
+	upstream := func(name, envURL, def string, timeout time.Duration, initial, min, max int, target, wait time.Duration) *gateway.Upstream {
 		raw := config.String(envURL, def)
 		if raw == "" {
 			return nil
@@ -46,13 +46,14 @@ func main() {
 			Name:    name,
 			URL:     u,
 			Timeout: timeout,
-			Limiter: gateway.NewConcurrencyLimiter(name, initial, min, max, target),
+			Limiter: gateway.NewConcurrencyLimiter(name, initial, min, max, target, wait, 8192),
 		}
 	}
-	inv := upstream("inventory", "INVENTORY_URL", "http://inventory:8080", 3*time.Second, 256, 32, 1024, 250*time.Millisecond)
-	chk := upstream("checkout", "CHECKOUT_URL", "http://checkout:8080", 10*time.Second, 256, 32, 1024, 500*time.Millisecond)
-	cat := upstream("catalog", "CATALOG_URL", "http://catalog:8080", 2*time.Second, 512, 64, 2048, 100*time.Millisecond)
-	ops := upstream("ops-copilot", "OPS_URL", "", 90*time.Second, 8, 2, 16, 60*time.Second)
+	// name, URL, timeout, initial/min/max in-flight, p95 target, max queue wait
+	inv := upstream("inventory", "INVENTORY_URL", "http://inventory:8080", 3*time.Second, 512, 64, 4096, 500*time.Millisecond, time.Second)
+	chk := upstream("checkout", "CHECKOUT_URL", "http://checkout:8080", 10*time.Second, 512, 64, 2048, time.Second, 2*time.Second)
+	cat := upstream("catalog", "CATALOG_URL", "http://catalog:8080", 2*time.Second, 1024, 128, 8192, 100*time.Millisecond, 250*time.Millisecond)
+	ops := upstream("ops-copilot", "OPS_URL", "", 120*time.Second, 8, 2, 16, 60*time.Second, 0)
 
 	limit := func(prefix string, rate, burst float64) gateway.Limit {
 		return gateway.Limit{Rate: config.Float(prefix+"_RATE", rate), Burst: config.Float(prefix+"_BURST", burst)}
@@ -63,8 +64,8 @@ func main() {
 		Services: auth.NewServices(service, config.MustString("SERVICE_TOKEN_SECRET")),
 		Redis:    rdb,
 		Limits: gateway.Limits{
-			ReservePerUser:  limit("RL_RESERVE_PER_USER", 10, 30),
-			CheckoutPerUser: limit("RL_CHECKOUT_PER_USER", 10, 30),
+			ReservePerUser:  limit("RL_RESERVE_PER_USER", 20, 100),
+			CheckoutPerUser: limit("RL_CHECKOUT_PER_USER", 20, 100),
 			OtherPerUser:    limit("RL_OTHER_PER_USER", 20, 40),
 			PerIP:           limit("RL_PER_IP", 5000, 10000),
 			EvalPerIP:       limit("RL_EVAL_PER_IP", 20, 40),

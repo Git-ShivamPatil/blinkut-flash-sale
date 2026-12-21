@@ -169,7 +169,7 @@ func (g *Gateway) forward(w http.ResponseWriter, r *http.Request, u *Upstream) {
 		httpx.Err(w, r, http.StatusNotImplemented, "NOT_AVAILABLE", "this feature is not deployed")
 		return
 	}
-	done, ok := u.Limiter.Acquire()
+	done, ok := u.Limiter.Acquire(r.Context())
 	if !ok {
 		shed.WithLabelValues(r.Pattern, "overloaded").Inc()
 		httpx.WriteError(w, r, http.StatusTooManyRequests, httpx.Error{

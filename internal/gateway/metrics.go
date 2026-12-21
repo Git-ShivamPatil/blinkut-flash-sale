@@ -22,6 +22,10 @@ var (
 		Name: "gateway_inflight_requests",
 		Help: "Requests in flight per upstream.",
 	}, []string{"upstream"})
+	limiterQueued = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "gateway_queued_requests",
+		Help: "Requests waiting for a free slot per upstream.",
+	}, []string{"upstream"})
 	waitingRoomDecisions = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "gateway_waiting_room_total",
 		Help: "Waiting-room decisions for flash products (admitted, queued).",
