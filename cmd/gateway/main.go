@@ -63,8 +63,8 @@ func main() {
 		Services: auth.NewServices(service, config.MustString("SERVICE_TOKEN_SECRET")),
 		Redis:    rdb,
 		Limits: gateway.Limits{
-			ReservePerUser:  limit("RL_RESERVE_PER_USER", 10, 20),
-			CheckoutPerUser: limit("RL_CHECKOUT_PER_USER", 5, 10),
+			ReservePerUser:  limit("RL_RESERVE_PER_USER", 10, 30),
+			CheckoutPerUser: limit("RL_CHECKOUT_PER_USER", 10, 30),
 			OtherPerUser:    limit("RL_OTHER_PER_USER", 20, 40),
 			PerIP:           limit("RL_PER_IP", 2000, 4000),
 			EvalPerIP:       limit("RL_EVAL_PER_IP", 20, 40),

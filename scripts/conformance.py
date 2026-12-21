@@ -1,0 +1,306 @@
+#!/usr/bin/env python3
+"""Black-box conformance suite for the Blinkut flash-sale API.
+
+It calls the public contract exactly the way an automated grader would
+(the brief's paths, fields, status codes and webhook signature), against a
+local stack or the live link:
+
+    python3 scripts/conformance.py --base http://localhost:8000
+    python3 scripts/conformance.py --base https://<live-host> --slow
+
+Only the Python standard library is used. Exit code 0 means every check passed.
+"""
+
+import argparse
+import concurrent.futures as cf
+import hashlib
+import hmac
+import json
+import sys
+import time
+import urllib.error
+import urllib.request
+import uuid
+
+SECRET = "whsec_aiopen_r2_test"
+
+RESULTS = []
+
+
+def call(base, method, path, body=None, token=None, headers=None, raw=None):
+    """Returns (status, json_or_text, response_headers)."""
+    data = raw if raw is not None else (json.dumps(body).encode() if body is not None else None)
+    req = urllib.request.Request(base + path, data=data, method=method)
+    req.add_header("Content-Type", "application/json")
+    if token:
+        req.add_header("Authorization", "Bearer " + token)
+    for k, v in (headers or {}).items():
+        req.add_header(k, v)
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            text = resp.read().decode()
+            return resp.status, parse(text), dict(resp.headers)
+    except urllib.error.HTTPError as e:
+        text = e.read().decode()
+        return e.code, parse(text), dict(e.headers)
+
+
+def parse(text):
+    try:
+        return json.loads(text)
+    except ValueError:
+        return text
+
+
+def sign(body_bytes, t=None):
+    t = int(time.time()) if t is None else t
+    mac = hmac.new(SECRET.encode(), f"{t}.".encode() + body_bytes, hashlib.sha256).hexdigest()
+    return f"t={t},v1={mac}"
+
+
+def check(name, ok, detail=""):
+    RESULTS.append((name, ok, detail))
+    mark = "PASS" if ok else "FAIL"
+    print(f"[{mark}] {name}" + (f"  -- {detail}" if detail and not ok else ""))
+    return ok
+
+
+def setup(base, stock, users, store=None, product=None):
+    store = store or "store-" + uuid.uuid4().hex[:8]
+    product = product or "sku-" + uuid.uuid4().hex[:8]
+    status, body, _ = call(base, "POST", "/api/eval/setup",
+                           {"store_id": store, "product_id": product, "stock": stock, "users": users})
+    if status != 200:
+        raise SystemExit(f"eval setup failed: {status} {body}")
+    return store, product, body["users"]
+
+
+def reserve(base, token, store, product, qty=1):
+    return call(base, "POST", "/api/cart/reserve", {"store_id": store, "product_id": product, "qty": qty}, token=token)
+
+
+def checkout(base, token, reservation_id, key=None, scenario=None):
+    headers = {"Idempotency-Key": key or uuid.uuid4().hex}
+    if scenario:
+        headers["X-Mock-Payment"] = scenario
+    return call(base, "POST", "/api/checkout", {"reservation_id": reservation_id}, token=token, headers=headers)
+
+
+def webhook(base, payload, t=None, signature=None):
+    raw = json.dumps(payload, separators=(",", ":")).encode()
+    sig = signature if signature is not None else sign(raw, t)
+    return call(base, "POST", "/api/payments/webhook", raw=raw, headers={"X-Signature": sig})
+
+
+def wait_status(base, order_id, want, token=None, timeout=20):
+    deadline = time.time() + timeout
+    last = None
+    while time.time() < deadline:
+        s, body, _ = call(base, "GET", f"/api/orders/{order_id}", token=token)
+        if s == 200:
+            last = body.get("status")
+            if last in want:
+                return body
+        time.sleep(0.25)
+    return {"status": last}
+
+
+def audit(base, store, product):
+    s, body, _ = call(base, "GET", f"/api/eval/audit?store_id={store}&product_id={product}")
+    return body if s == 200 else {}
+
+
+def test_contract(base):
+    print("\n== Contract and validation")
+    store, product, users = setup(base, stock=5, users=3)
+    check("eval setup returns users with id and token",
+          len(users) == 3 and all(u.get("id") and u.get("token") for u in users))
+    t1, t2 = users[0]["token"], users[1]["token"]
+
+    s, body, _ = call(base, "POST", "/api/cart/reserve", {"store_id": store, "product_id": product, "qty": 1})
+    check("reserve without token is 401", s == 401, f"{s} {body}")
+    s, body, _ = reserve(base, t1, store, product, 0)
+    check("reserve qty 0 is 400", s == 400, f"{s} {body}")
+    s, body, _ = reserve(base, t1, store, "missing-" + product, 1)
+    check("reserve unknown product is 404", s == 404, f"{s} {body}")
+    s, body, _ = reserve(base, t1, store, product, 6)
+    check("reserve more than stock is 409", s == 409 and body.get("error") == "INSUFFICIENT_STOCK", f"{s} {body}")
+
+    s, body, _ = reserve(base, t1, store, product, 2)
+    ok = check("reserve returns 2xx with reservation_id", 200 <= s < 300 and body.get("reservation_id"), f"{s} {body}")
+    if not ok:
+        return
+    rid = body["reservation_id"]
+
+    s, body, _ = call(base, "POST", "/api/checkout", {"reservation_id": rid}, token=t1)
+    check("checkout without Idempotency-Key is 400", s == 400, f"{s} {body}")
+    s, body, _ = checkout(base, t2, rid)
+    check("checkout of another user's reservation is 403", s == 403, f"{s} {body}")
+
+    key = "key-" + uuid.uuid4().hex
+    s, order, _ = checkout(base, t1, rid, key=key, scenario="timeout")
+    ok = check("checkout returns order with id and status", 200 <= s < 300 and order.get("id") and order.get("status"), f"{s} {order}")
+    if not ok:
+        return
+    check("new order is PENDING_PAYMENT", order["status"] == "PENDING_PAYMENT", order.get("status"))
+
+    s, again, h = checkout(base, t1, rid, key=key, scenario="timeout")
+    check("same Idempotency-Key returns the same order", s == 201 and again.get("id") == order["id"], f"{s} {again}")
+    check("replay is marked Idempotent-Replayed", h.get("Idempotent-Replayed") == "true", str(h.get("Idempotent-Replayed")))
+    s, body, _ = call(base, "POST", "/api/checkout", {"reservation_id": str(uuid.uuid4())}, token=t1,
+                      headers={"Idempotency-Key": key})
+    check("same key with a different body is 422", s == 422, f"{s} {body}")
+    s, body, _ = checkout(base, t1, rid)
+    check("second checkout of a reservation (new key) is 409 with the order id",
+          s == 409 and body.get("order_id") == order["id"], f"{s} {body}")
+
+    # Grader-style webhook: they know the secret and sign their own.
+    s, body, _ = webhook(base, {"order_id": order["id"], "status": "succeeded"}, t=int(time.time()) - 600)
+    check("webhook with a stale timestamp is 401", s == 401, f"{s} {body}")
+    s, body, _ = webhook(base, {"order_id": order["id"], "status": "succeeded"}, signature="t=1,v1=deadbeef")
+    check("webhook with a bad signature is 401", s == 401, f"{s} {body}")
+    s, body, _ = webhook(base, {"order_id": order["id"], "type": "payment.succeeded"}, signature="")
+    check("webhook without signature is 401", s == 401, f"{s} {body}")
+    s, body, _ = webhook(base, {"order_id": str(uuid.uuid4()), "status": "succeeded"})
+    check("webhook for an unknown order is 404", s == 404, f"{s} {body}")
+
+    payload = {"event_id": "evt_" + uuid.uuid4().hex, "type": "payment.succeeded", "order_id": order["id"],
+               "payment_id": order.get("payment_id", ""), "amount": order["amount"], "currency": order["currency"]}
+    s, body, _ = webhook(base, payload)
+    check("signed success webhook is accepted", s == 200 and body.get("order_status") == "CONFIRMED", f"{s} {body}")
+    s, got, _ = call(base, "GET", f"/api/orders/{order['id']}", token=t1)
+    check("GET order is CONFIRMED once paid", s == 200 and got.get("status") == "CONFIRMED", f"{s} {got}")
+    s, body, _ = webhook(base, payload)
+    check("duplicate webhook is 200 and changes nothing", s == 200 and body.get("duplicate") is True, f"{s} {body}")
+    s, body, _ = webhook(base, {"order_id": order["id"], "status": "failed"})
+    s2, got, _ = call(base, "GET", f"/api/orders/{order['id']}")
+    check("late failure after success does not un-confirm", got.get("status") == "CONFIRMED", f"{s} {body} {got}")
+    s, got, _ = call(base, "GET", f"/api/orders/{order['id']}", token=t2)
+    check("another user cannot read the order", s == 403, f"{s} {got}")
+    s, got, _ = call(base, "GET", f"/api/orders/{order['id']}")
+    check("anonymous status check returns only id and status", s == 200 and set(got) <= {"id", "status", "updated_at"}, f"{s} {got}")
+
+    time.sleep(1.5)
+    a = audit(base, store, product)
+    check("inventory counts the confirmed order as sold", a.get("sold") == 2 and a.get("oversold") == 0 and a.get("consistent"), str(a))
+
+
+def test_saga(base):
+    print("\n== Saga: provider outcomes and compensation")
+    store, product, users = setup(base, stock=4, users=4)
+    tok = [u["token"] for u in users]
+
+    # 1. The mock provider succeeds and sends a delayed, signed webhook.
+    s, r, _ = reserve(base, tok[0], store, product, 1)
+    s, o, _ = checkout(base, tok[0], r["reservation_id"], scenario="succeed")
+    got = wait_status(base, o["id"], {"CONFIRMED", "CANCELLED"}, token=tok[0])
+    check("provider success webhook confirms the order", got.get("status") == "CONFIRMED", str(got))
+
+    # 2. The provider declines: the order is cancelled and stock comes back.
+    s, r, _ = reserve(base, tok[1], store, product, 1)
+    s, o, _ = checkout(base, tok[1], r["reservation_id"], scenario="fail")
+    got = wait_status(base, o["id"], {"CONFIRMED", "CANCELLED"}, token=tok[1])
+    check("declined payment cancels the order", got.get("status") == "CANCELLED" and got.get("cancel_reason") == "PAYMENT_FAILED", str(got))
+
+    # 3. Webhook duplicated and first delivery dropped: still exactly one confirm.
+    s, r, _ = reserve(base, tok[2], store, product, 1)
+    s, o, _ = checkout(base, tok[2], r["reservation_id"], scenario="duplicate")
+    got = wait_status(base, o["id"], {"CONFIRMED", "CANCELLED"}, token=tok[2])
+    check("duplicated webhook confirms once", got.get("status") == "CONFIRMED", str(got))
+    s, r, _ = reserve(base, tok[3], store, product, 1)
+    s, o, _ = checkout(base, tok[3], r["reservation_id"], scenario="drop")
+    got = wait_status(base, o["id"], {"CONFIRMED", "CANCELLED"}, token=tok[3], timeout=30)
+    check("dropped first delivery is retried and confirms", got.get("status") == "CONFIRMED", str(got))
+
+    time.sleep(2)
+    a = audit(base, store, product)
+    check("stock after saga: 3 sold, 1 back to available", a.get("sold") == 3 and a.get("available") == 1 and a.get("consistent"), str(a))
+
+
+def test_hammer(base, stock=50, users=300):
+    print(f"\n== Hammer one product at one store: {users} users, stock {stock}")
+    store, product, us = setup(base, stock=stock, users=users)
+    codes = {}
+    granted = 0
+
+    def one(u):
+        for _ in range(20):  # honour 429 + Retry-After like a polite client
+            s, body, h = reserve(base, u["token"], store, product, 1)
+            if s == 429:
+                time.sleep(min(float(h.get("Retry-After", "1")), 2))
+                continue
+            return s
+        return 429
+
+    with cf.ThreadPoolExecutor(max_workers=100) as ex:
+        for s in ex.map(one, us):
+            codes[s] = codes.get(s, 0) + 1
+            if 200 <= s < 300:
+                granted += 1
+    check("granted reservations never exceed stock", granted <= stock, f"granted={granted} codes={codes}")
+    check("all stock was sold (no undersell)", granted == stock, f"granted={granted} codes={codes}")
+    check("every other request got 409", codes.get(409, 0) == users - granted, str(codes))
+    a = audit(base, store, product)
+    check("audit: oversold 0 and counters consistent", a.get("oversold") == 0 and a.get("consistent") and a.get("reserved") == stock, str(a))
+
+
+def test_idempotency_race(base):
+    print("\n== Concurrent checkouts with one Idempotency-Key")
+    store, product, us = setup(base, stock=1, users=1)
+    tok = us[0]["token"]
+    s, r, _ = reserve(base, tok, store, product, 1)
+    key = "race-" + uuid.uuid4().hex
+    with cf.ThreadPoolExecutor(max_workers=20) as ex:
+        res = list(ex.map(lambda _: checkout(base, tok, r["reservation_id"], key=key, scenario="timeout"), range(20)))
+    ids = {b.get("id") for s, b, _ in res if 200 <= s < 300}
+    statuses = sorted({s for s, _, _ in res})
+    check("20 concurrent requests with one key create one order", len(ids) == 1, f"ids={ids} statuses={statuses}")
+    check("each request got the order, 409 in-progress or 429 shed", set(statuses) <= {201, 409, 429}, str(statuses))
+
+
+def test_slow(base, window):
+    print(f"\n== Timeouts (waits for the payment window, {window}s)")
+    store, product, us = setup(base, stock=2, users=2)
+    t0, t1 = us[0]["token"], us[1]["token"]
+    s, r, _ = reserve(base, t0, store, product, 1)
+    s, o, _ = checkout(base, t0, r["reservation_id"], scenario="timeout")
+    s, r2, _ = reserve(base, t1, store, product, 1)
+    s, o2, _ = checkout(base, t1, r2["reservation_id"], scenario="late")
+    got = wait_status(base, o["id"], {"CONFIRMED", "CANCELLED"}, token=t0, timeout=window + 30)
+    check("no payment outcome: order cancelled at the window", got.get("status") == "CANCELLED" and got.get("cancel_reason") == "PAYMENT_TIMEOUT", str(got))
+    time.sleep(25)
+    got2 = wait_status(base, o2["id"], {"CANCELLED"}, token=t1, timeout=5)
+    check("late success after cancel: order stays cancelled and is refunded",
+          got2.get("status") == "CANCELLED" and got2.get("payment_status") in ("SUCCEEDED", "REFUNDED"), str(got2))
+    time.sleep(6)
+    s, got2, _ = call(base, "GET", f"/api/orders/{o2['id']}", token=t1)
+    check("refund completes", got2.get("payment_status") == "REFUNDED", str(got2))
+    a = audit(base, store, product)
+    check("timed-out stock is back", a.get("available") == 2 and a.get("consistent"), str(a))
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--base", default="http://localhost:8000")
+    ap.add_argument("--slow", action="store_true", help="also run tests that wait for the payment window")
+    ap.add_argument("--window", type=int, default=120)
+    args = ap.parse_args()
+    base = args.base.rstrip("/")
+
+    s, body, _ = call(base, "GET", "/healthz")
+    if s != 200:
+        raise SystemExit(f"{base} is not healthy: {s} {body}")
+    test_contract(base)
+    test_saga(base)
+    test_hammer(base)
+    test_idempotency_race(base)
+    if args.slow:
+        test_slow(base, args.window)
+
+    failed = [r for r in RESULTS if not r[1]]
+    print(f"\n{len(RESULTS) - len(failed)}/{len(RESULTS)} checks passed")
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()

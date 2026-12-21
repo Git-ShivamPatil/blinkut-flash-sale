@@ -207,6 +207,40 @@ services:
       redpanda-init:
         condition: service_completed_successfully
 
+  checkout:
+    <<: *app
+    command: ["/app/checkout"]
+    environment:
+      <<: *app-env
+      CHECKOUT_DATABASE_URL: postgres://checkout:${CHECKOUT_DB_PASSWORD}@postgres:5432/checkout?sslmode=disable
+      DB_MAX_CONNS: ${CHECKOUT_DB_MAX_CONNS:-40}
+      PAYMENT_WEBHOOK_SECRET: ${PAYMENT_WEBHOOK_SECRET:?set PAYMENT_WEBHOOK_SECRET in .env}
+      MOCK_CONTROLS: ${MOCK_CONTROLS:-false}
+      INVENTORY_URL: http://inventory:8080
+      PAYMENT_URL: http://payment-mock:8080
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redpanda-init:
+        condition: service_completed_successfully
+
+  payment-mock:
+    <<: *app
+    command: ["/app/payment-mock"]
+    environment:
+      <<: *app-env
+      PAYMENT_WEBHOOK_SECRET: ${PAYMENT_WEBHOOK_SECRET:?set PAYMENT_WEBHOOK_SECRET in .env}
+      WEBHOOK_URL: http://gateway:8080/api/payments/webhook
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-}
+      MOCK_PAYMENT_FAILURE_RATE: ${MOCK_PAYMENT_FAILURE_RATE:-0}
+      MOCK_RANDOM_SCENARIO_FAILURE_RATE: ${MOCK_RANDOM_SCENARIO_FAILURE_RATE:-0.1}
+      MOCK_WEBHOOK_DROP_RATE: ${MOCK_WEBHOOK_DROP_RATE:-0.05}
+      MOCK_WEBHOOK_DUPLICATE_RATE: ${MOCK_WEBHOOK_DUPLICATE_RATE:-0.05}
+      MOCK_WEBHOOK_MIN_DELAY_MS: ${MOCK_WEBHOOK_MIN_DELAY_MS:-300}
+      MOCK_WEBHOOK_MAX_DELAY_MS: ${MOCK_WEBHOOK_MAX_DELAY_MS:-1500}
+    depends_on:
+      - redis
+
   gateway:
     <<: *app
     command: ["/app/gateway"]
@@ -221,6 +255,7 @@ services:
       OPS_URL: ${OPS_URL:-}
     depends_on:
       - inventory
+      - checkout
       - redis
 
   caddy:
