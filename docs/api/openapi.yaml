@@ -187,6 +187,131 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
 
+  /api/cart/reserve-nearest:
+    post:
+      tags: [Cart]
+      operationId: reserveNearest
+      summary: Reserve at the nearest store that has the product (bonus)
+      description: |
+        Lists stores with at least `qty` units, closest first (great-circle distance from
+        `lat`/`lng`), and reserves at the first one that still has stock. Each attempt is the
+        same atomic conditional update as `POST /api/cart/reserve`.
+      parameters:
+        - $ref: "#/components/parameters/CorrelationId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [product_id, qty, lat, lng]
+              properties:
+                product_id:
+                  type: string
+                qty:
+                  type: integer
+                  minimum: 1
+                  maximum: 1000
+                lat:
+                  type: number
+                  example: 12.9716
+                lng:
+                  type: number
+                  example: 77.5946
+      responses:
+        "201":
+          description: Reserved at the nearest store with stock.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Reservation"
+                  - type: object
+                    properties:
+                      distance_km:
+                        type: number
+                      stores_tried:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            store_id:
+                              type: string
+                            distance_km:
+                              type: number
+                            available:
+                              type: integer
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          description: No store with coordinates has the product in stock.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /api/stores/{storeId}/restock-suggestions:
+    get:
+      tags: [Catalog]
+      operationId: restockSuggestions
+      summary: Restock suggestions from sales velocity (bonus)
+      description: |
+        Velocity = units sold in the last `window_minutes` / `window_minutes`. A product that will
+        sell out within `lead_minutes` gets a suggested quantity covering the lead time plus
+        `cover_minutes` of sales.
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/StoreId"
+        - name: window_minutes
+          in: query
+          schema:
+            type: integer
+            default: 15
+        - name: lead_minutes
+          in: query
+          schema:
+            type: integer
+            default: 30
+        - name: cover_minutes
+          in: query
+          schema:
+            type: integer
+            default: 60
+      responses:
+        "200":
+          description: Suggestions per product.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  store_id:
+                    type: string
+                  suggestions:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        product_id:
+                          type: string
+                        available:
+                          type: integer
+                        sold_in_window:
+                          type: integer
+                        units_per_minute:
+                          type: number
+                        minutes_to_sell_out:
+                          type: number
+                        suggested_restock_qty:
+                          type: integer
+                        urgency:
+                          type: string
+                          enum: [none, medium, high]
+
   /api/reservations/{id}:
     get:
       tags: [Cart]
@@ -444,6 +569,99 @@ paths:
                 $ref: "#/components/schemas/OpsAnswer"
         "429":
           $ref: "#/components/responses/TooManyRequests"
+
+  /api/eval/audit:
+    get:
+      tags: [Evaluation]
+      operationId: evalAudit
+      summary: Stock audit for one product at one store (evaluation hook)
+      description: |
+        Counters from the inventory source of truth, the reservations behind them, and
+        `oversold` (units sold or held beyond the seeded stock; always 0). Enabled with
+        `EVAL_MODE=true`.
+      security: []
+      parameters:
+        - name: store_id
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: product_id
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The audit.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  total:
+                    type: integer
+                  available:
+                    type: integer
+                  reserved:
+                    type: integer
+                  sold:
+                    type: integer
+                  reserved_by_reservations:
+                    type: integer
+                  sold_by_reservations:
+                    type: integer
+                  oversold:
+                    type: integer
+                  consistent:
+                    type: boolean
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/ops/mcp:
+    post:
+      tags: [Operations]
+      operationId: opsMcp
+      summary: MCP server for the ops copilot (streamable HTTP, stateless)
+      description: |
+        JSON-RPC 2.0 over HTTP (Model Context Protocol). Tools: `explain_incident`,
+        `incident_snapshot`, `query_metrics`, `search_logs`. Point any MCP client at this URL.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        "200":
+          description: JSON-RPC response.
+
+  /api/admin/catalog/replay:
+    post:
+      tags: [Operations]
+      operationId: replayCatalog
+      summary: Rebuild the catalog read model from offset 0
+      security:
+        - adminToken: []
+      responses:
+        "202":
+          description: Replay started.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /api/admin/gameday:
+    post:
+      tags: [Operations]
+      operationId: startGameDay
+      summary: Start a chaos game day now (fault after 60 s)
+      security:
+        - adminToken: []
+      responses:
+        "202":
+          description: Started.
+        "409":
+          description: A game day is already running.
 
   /healthz:
     get:

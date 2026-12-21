@@ -348,3 +348,31 @@ func TestEveryChangeWritesOneOutboxEvent(t *testing.T) {
 		t.Fatalf("events = %v, want %v", got, want)
 	}
 }
+
+func TestReserveNearestPicksClosestStoreWithStock(t *testing.T) {
+	svc := newTestService(t, Config{})
+	ctx := context.Background()
+	for _, s := range []string{"store-001", "store-002", "store-003"} {
+		mustSeed(t, svc, s, "sweets", 1)
+	}
+	var lat, lng float64
+	if err := svc.Store().pool.QueryRow(ctx, `SELECT lat, lng FROM stores WHERE store_id = 'store-002'`).Scan(&lat, &lng); err != nil {
+		t.Fatal(err)
+	}
+	first, err := svc.ReserveNearest(ctx, "u1", "sweets", 1, lat, lng)
+	if err != nil || first.StoreID != "store-002" || first.DistanceKm != 0 {
+		t.Fatalf("want store-002 at 0 km, got %+v %v", first, err)
+	}
+	// store-002 is now sold out: the next request goes to the next closest.
+	second, err := svc.ReserveNearest(ctx, "u2", "sweets", 1, lat, lng)
+	if err != nil || second.StoreID == "store-002" || second.DistanceKm <= 0 {
+		t.Fatalf("want another store, got %+v %v", second, err)
+	}
+	third, err := svc.ReserveNearest(ctx, "u3", "sweets", 1, lat, lng)
+	if err != nil || third.StoreID == first.StoreID || third.StoreID == second.StoreID || third.DistanceKm < second.DistanceKm {
+		t.Fatalf("want the farthest store last, got %+v %v", third, err)
+	}
+	if _, err := svc.ReserveNearest(ctx, "u4", "sweets", 1, lat, lng); !errors.Is(err, ErrSoldOut) {
+		t.Fatalf("want sold out everywhere, got %v", err)
+	}
+}
