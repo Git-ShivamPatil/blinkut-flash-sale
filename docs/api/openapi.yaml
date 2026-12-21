@@ -628,7 +628,7 @@ components:
     ReserveRequest:
       type: object
       required: [store_id, product_id, qty]
-      additionalProperties: false
+      description: Unknown fields are ignored.
       properties:
         store_id:
           type: string
