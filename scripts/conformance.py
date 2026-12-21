@@ -281,8 +281,8 @@ def wait_catalog(base, store, product, pred, timeout=10):
 def test_catalog(base):
     print("\n== Catalog read model (CQRS)")
     store, product, us = setup(base, stock=10, users=1)
-    p, lag = wait_catalog(base, store, product, lambda p: p.get("available") == 10)
-    check("seeded product appears in the catalog within seconds", p is not None, f"after {lag:.2f}s")
+    p, _ = catalog_product(base, store, product)
+    check("catalog shows the seeded product right after setup", p is not None and p.get("available") == 10, str(p))
     s, r, _ = reserve(base, us[0]["token"], store, product, 3)
     p, lag = wait_catalog(base, store, product, lambda p: p.get("available") == 7)
     check(f"catalog reflects a reservation within 2 s (took {lag:.2f}s)", p is not None and lag < 2, f"{p} after {lag:.2f}s")

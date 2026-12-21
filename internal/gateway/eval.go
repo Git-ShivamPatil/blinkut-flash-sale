@@ -77,7 +77,8 @@ func (g *Gateway) handleEvalSetup(w http.ResponseWriter, r *http.Request) {
 	}
 	var seeded struct {
 		Stock struct {
-			Epoch int64 `json:"epoch"`
+			Epoch   int64 `json:"epoch"`
+			Version int64 `json:"version"`
 		} `json:"stock"`
 	}
 	status, err := g.callInternal(r.Context(), g.cfg.Inventory, http.MethodPost, "/internal/seed", seed, &seeded)
@@ -88,6 +89,11 @@ func (g *Gateway) handleEvalSetup(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+
+	// Read-your-writes for the test hook: wait (at most 3 s) until the
+	// catalog read model shows the seeded stock, so a test that reads the
+	// catalog right after setup sees the product. Normal traffic never waits.
+	g.waitForCatalog(r.Context(), req.StoreID, req.ProductID, seeded.Stock.Version)
 
 	out := make([]evalUser, users)
 	for i := range out {
@@ -166,4 +172,34 @@ func (g *Gateway) callInternal(ctx context.Context, u *Upstream, method, path st
 		}
 	}
 	return resp.StatusCode, nil
+}
+
+// waitForCatalog polls the catalog until the product shows at least version.
+func (g *Gateway) waitForCatalog(ctx context.Context, storeID, productID string, version int64) {
+	if g.cfg.Catalog == nil {
+		return
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		var page struct {
+			Products []struct {
+				ProductID string `json:"product_id"`
+				Version   int64  `json:"version"`
+			} `json:"products"`
+		}
+		status, err := g.callInternal(ctx, g.cfg.Catalog, http.MethodGet, "/api/stores/"+url.PathEscape(storeID)+"/products", nil, &page)
+		if err == nil && status == http.StatusOK {
+			for _, p := range page.Products {
+				if p.ProductID == productID && p.Version >= version {
+					return
+				}
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
+	logx.From(ctx).Warn("catalog did not show the seeded stock within 3 s", "store_id", storeID, "product_id", productID)
 }
