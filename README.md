@@ -1,65 +1,128 @@
 # Blinkut Flash Sale
 
-Zero-oversell inventory, a checkout saga and a fast catalog for a festival flash sale:
-500 dark stores, 20 hot products, 50,000 units dropped at 8 PM, and a spike of thousands of
-requests per second.
+A festival-spike backend for 500 dark stores: **zero-oversell inventory**, a **checkout saga**
+with signed payment webhooks, a **CQRS catalog** fed by events, and **spike protection**, with
+correlated logs, RED metrics and an **AI ops copilot**.
 
-> Status: in development (India AI Open, Round 2). This README is updated as each part lands.
-
-## Live link
-
-Not deployed yet.
+- **Live link:** _not deployed yet_ (landing page, API reference, dashboard and copilot are all
+  served from it)
+- **Design:** [ARCHITECTURE.md](ARCHITECTURE.md) · **API:** [docs/api/openapi.yaml](docs/api/openapi.yaml) ·
+  **Events:** [docs/events/asyncapi.yaml](docs/events/asyncapi.yaml)
 
 ## Feature status
 
-| ID | Requirement | Status |
-| --- | --- | --- |
-| M1 | Services and contracts: OpenAPI, event schemas, client and service auth | Contracts written ([OpenAPI](docs/api/openapi.yaml), [AsyncAPI](docs/events/asyncapi.yaml)); services not built |
-| M2 | Inventory: reserve, confirm, release with TTL; zero oversell under concurrency | Not started |
-| M3 | Checkout saga with mock payment webhooks, compensation, idempotency | Not started |
-| M4 | Outbox, idempotent consumers, per-product ordering, read model within seconds, replay | Topics created; services not built |
-| M5 | Rate limiting, waiting room, backpressure, cache invalidation, catalog up when inventory is slow | Not started |
-| M6 | Load test on the deployment: RPS, p95, error rate, oversell = 0 | Not started |
-| M7 | Correlated JSON logs, RED metrics, dashboard, AI ops copilot / MCP server | Log and metric stack running; services not built |
-| G1 | Chaos test: kill a consumer mid-flow and recover | Not started |
-| G2 | Dead-letter queue with a replay tool | DLQ topics created; tool not built |
-| B1 | Fulfil from the nearest store with stock | Not started |
-| B2 | Restock suggestions from sales velocity | Not started |
-| B3 | Kubernetes / Helm manifests | Not started |
+| ID | Requirement | Status | Where |
+| --- | --- | --- | --- |
+| M1 | OpenAPI and event schemas; client and service-to-service auth | Done | `docs/`, `internal/platform/auth` |
+| M2 | Reserve, confirm, release with TTL; zero oversell under concurrency | Done | `internal/inventory` |
+| M3 | Saga with delayed, signed, failing webhooks; compensation; idempotent everywhere | Done | `internal/checkout`, `internal/paymentmock` |
+| M4 | Outbox, idempotent consumers, per-product ordering, read model within seconds, replay | Done | `internal/platform/outbox`, `internal/catalog` |
+| M5 | Rate limits, waiting room, backpressure, cache invalidation, catalog up when inventory is slow | Done | `internal/gateway`, `internal/catalog` |
+| M6 | k6 load test with RPS, p95, error rate and oversell count | Done (live numbers pending deploy) | `loadtest/` |
+| M7 | Correlated JSON logs, RED metrics, dashboard, AI ops copilot and MCP server | Done | `internal/ops`, `deploy/grafana` |
+| G1 | Chaos test: kill consumers mid-flow, show recovery | Done | `scripts/chaos_kill_consumer.py` |
+| G2 | Dead-letter queue with a replay tool | Done | `internal/platform/kafka`, `cmd/dlq-replay` |
+| B1 | Fulfil from the nearest store with stock | Done | `POST /api/cart/reserve-nearest` |
+| B2 | Restock suggestions from sales velocity | Done | `GET /api/stores/{id}/restock-suggestions` |
+| B3 | Kubernetes / Helm | Planned | |
 
 ## Run it locally
 
-Requirements: Docker with Compose v2.
+Requirements: Docker with Compose v2 (the stack needs about 6 GB of RAM).
 
 ```bash
-cp .env.example .env      # then replace every CHANGE_ME value
-docker compose up -d
-docker compose ps
+cp .env.example .env          # then replace every CHANGE_ME value
+docker compose up -d --build
+open http://localhost:8000    # landing page, links to docs, dashboard and copilot
 ```
 
-Local ports (bound to 127.0.0.1 only): Postgres 5432, Redis 6379, Redpanda 19092,
-Prometheus 9090, Grafana 3000.
-
-## Configuration
-
-Every setting is in [.env.example](.env.example) with a comment. Secrets never go in the repo.
+| URL | What |
+| --- | --- |
+| `http://localhost:8000/` | Landing page |
+| `http://localhost:8000/docs` | API reference (OpenAPI) |
+| `http://localhost:8000/grafana/` | Dashboard (anonymous, read-only) |
+| `http://localhost:8000/ops` | AI ops copilot |
+| `POST http://localhost:8000/api/ops/mcp` | MCP server (streamable HTTP) |
 
 ## Test logins
 
-`POST /api/eval/setup` (enabled with `EVAL_MODE=true`) seeds stock and returns users with
-bearer tokens:
+There are no fixed passwords. `POST /api/eval/setup` (enabled by `EVAL_MODE=true`, which the
+live deployment has on) seeds stock and returns test users with bearer tokens:
 
 ```bash
-curl -s -X POST "$BASE/api/eval/setup" \
-  -H 'Content-Type: application/json' \
+BASE=http://localhost:8000
+curl -s -X POST $BASE/api/eval/setup -H 'Content-Type: application/json' \
   -d '{"store_id":"store-001","product_id":"sku-001","stock":100,"users":3}'
+# {"users":[{"id":"u_...","token":"eyJ..."}, ...], "stock_epoch":1, ...}
 ```
 
-## API and events
+Use a token as `Authorization: Bearer <token>`. Admin endpoints (`/api/admin/*`) need the
+`ADMIN_TOKEN` from `.env`.
 
-- HTTP API: [docs/api/openapi.yaml](docs/api/openapi.yaml)
-- Event schemas: [docs/events/asyncapi.yaml](docs/events/asyncapi.yaml)
-- Design and trade-offs: [ARCHITECTURE.md](ARCHITECTURE.md)
+## The contract in four calls
+
+```bash
+TOKEN=<users[0].token>
+# Reserve: 201 {reservation_id}, 409 when sold out, 429 + Retry-After when shedding load
+curl -s -X POST $BASE/api/cart/reserve -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"store_id":"store-001","product_id":"sku-001","qty":1}'
+# Checkout: 201 {id, status: PENDING_PAYMENT, payment_id}; the same key replays the same order
+curl -s -X POST $BASE/api/checkout -H "Authorization: Bearer $TOKEN" -H 'Idempotency-Key: k1' \
+  -H 'Content-Type: application/json' -d '{"reservation_id":"<id>"}'
+# The mock provider pays by signed webhook within ~1.5 s
+curl -s $BASE/api/orders/<order id> -H "Authorization: Bearer $TOKEN"   # status: CONFIRMED
+# Catalog read model
+curl -s $BASE/api/stores/store-001/products
+```
+
+A grader can also sign its own webhook with the shared secret `whsec_aiopen_r2_test`:
+`X-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>` with a body such as
+`{"order_id":"<id>","status":"succeeded"}`. Other common provider shapes are accepted too (see
+the OpenAPI description of `/api/payments/webhook`).
+
+For demos, `X-Mock-Payment` on checkout asks the mock for an outcome: `succeed`, `fail`,
+`timeout`, `late` (success after the window, which gets refunded), `duplicate`, `drop` or
+`random`.
+
+## Tests
+
+| What | Command | Covers |
+| --- | --- | --- |
+| Unit + integration (real Postgres) | `TEST_PG_ADMIN_URL=postgres://postgres:<pw>@localhost:5432/postgres go test -race ./...` | 20 rounds of 2,000 concurrent reserves on 100 units (no oversell, no undersell), TTL, holds, epochs, idempotency, webhook signatures, time parsing |
+| Conformance (black box, grader-style) | `python3 scripts/conformance.py --base $BASE --admin-token $ADMIN_TOKEN [--slow]` | 43 checks: the contract, saga outcomes, a 300-user hammer, idempotency race, catalog freshness, replay; `--slow` adds timeout and late-success refund |
+| Chaos (G1) | `python3 scripts/chaos_kill_consumer.py --base $BASE` | SIGKILLs the catalog projector and the notification worker during 300 purchases |
+| Load (M6) | `k6 run -e BASE_URL=$BASE [-e PROFILE=smoke] loadtest/flash-sale.js` | Browse + buy at up to 3,000 req/s, then a stock audit; fails unless oversell is 0 |
+| DLQ replay (G2) | `go run ./cmd/dlq-replay -topic order.events.v1.dlq -list` | List, then `-group <consumer>` to replay |
+
+CI runs the Go tests, the contract linters, and the full stack with the conformance and chaos
+suites on every push (`.github/workflows/ci.yml`).
+
+## Load test results
+
+_Filled in from the live deployment._
+
+## Configuration
+
+Every setting is in [.env.example](.env.example) with a comment. Secrets live only in `.env`
+(git-ignored).
+
+## Deploy
+
+On a fresh Ubuntu server: copy the repository, then `sudo ./deploy/vm/bootstrap.sh`. It
+installs Docker from Docker's apt repository, adds swap and firewall rules, writes `.env` with
+random secrets and an HTTPS host on `<ip>.sslip.io`, and starts the stack.
+
+## Repository layout
+
+```
+cmd/                 one main per service, plus dlq-replay
+internal/platform/   shared: auth, config, logs, HTTP, Postgres, outbox, Kafka consumer, webhook signing
+internal/<service>/  inventory, checkout, catalog, gateway, paymentmock, notification, ops
+docs/                OpenAPI and AsyncAPI
+deploy/              Caddy, Postgres init, Redpanda topics, Prometheus, Loki, Alloy, Grafana, VM bootstrap
+loadtest/            k6 script
+scripts/             conformance and chaos suites, dashboard generator
+```
 
 ## AI usage log
 
@@ -69,5 +132,11 @@ hand or by tests, and what was decided without AI.
 | Date (IST) | Tool | Used for | How it was checked |
 | --- | --- | --- | --- |
 | 22 Dec | Claude Code | Turning the brief into a requirements checklist, test plan and day plan | Read against the brief line by line |
-| 22 Dec | Claude Code | First draft of the Compose stack (Postgres, Redis, Redpanda, Prometheus, Loki, Alloy, Grafana) | Ran it locally; every service healthy, topics and per-service databases created |
-| 22 Dec | Claude Code | First draft of the OpenAPI contract and AsyncAPI event schemas | Redocly lint (valid), AsyncAPI CLI validate (valid); paths and fields compared with the brief's test hooks |
+| 22 Dec | Claude Code | First draft of the Compose stack | Ran it locally; every service healthy, topics and per-service databases created |
+| 22 Dec | Claude Code | OpenAPI contract and AsyncAPI event schemas | Redocly lint, AsyncAPI CLI validate; paths and fields compared with the brief's test hooks |
+| 22 Dec | Claude Code | Inventory service and its concurrency tests | `go test -race`: 20 × 2,000 concurrent reserves, no oversell or undersell; the conditional-update design and CHECK constraints reviewed by hand |
+| 22 Dec | Claude Code | Gateway (auth, limits, waiting room, adaptive limiter) | End-to-end curl checks (401, 409, 429, forged headers ignored, internal paths blocked) |
+| 22 Dec | Claude Code | Checkout saga, payment mock, webhook verification | Signature tests against the brief's exact recipe; conformance suite (duplicates, stale and bad signatures, declines, drops, timeouts) |
+| 22 Dec | Claude Code | Catalog read model, notification worker, DLQ tool, chaos script | Conformance (freshness, ETag, replay), chaos run (exactly-once notifications, read model = inventory) |
+| 22 Dec | Claude Code | Ops copilot, MCP server, game day; Grafana dashboard | Staged a game day and checked the copilot's explanation against the metrics and logs |
+| 22 Dec | Claude Code | k6 script and load tuning (log sampling, local per-IP limits, batched projection) | Smoke and full runs; oversell 0 in every run |
