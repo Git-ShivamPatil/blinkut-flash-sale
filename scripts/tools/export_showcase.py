@@ -125,7 +125,8 @@ def export_drills(out, drills_json):
         t = d["times"]
         # Each window stops before the next drill's traffic starts.
         nxt = drills[n + 1]["times"]["traffic_started"] if n + 1 < len(drills) else float("inf")
-        start, end = t["traffic_started"] - 2, min(t["settled"] + 4, nxt - 1)
+        # Start once the 10 s rate window holds only this drill's steady traffic.
+        start, end = t["traffic_started"] + 10, min(t["settled"] + 4, nxt - 1)
         series = {}
         for name, expr in DRILL_SERIES.items():
             res = prom_range(expr, start, end, step=2.5)

@@ -173,7 +173,9 @@ def drill(base, name, break_it, fix_it, outage_s, rate=15, stock=5000):
     t = threading.Thread(target=traffic.run)
     traffic_at = time.time()
     t.start()
-    time.sleep(5)
+    # Steady traffic before the break, so the recorded series show the
+    # normal rate first (a 10 s rate window needs that long to settle).
+    time.sleep(15)
     observed = {}
     print(f"  breaking: {name}")
     started = time.time()
