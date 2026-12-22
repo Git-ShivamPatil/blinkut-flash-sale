@@ -42,6 +42,8 @@ func main() {
 		os.Exit(2)
 	}
 	opts.PoolSize = config.Int("REDIS_POOL_SIZE", 128)
+	// Fail fast: Redis is a cache here, Postgres is the fallback.
+	opts.DialTimeout, opts.ReadTimeout, opts.WriteTimeout, opts.PoolTimeout = 500*time.Millisecond, 300*time.Millisecond, 300*time.Millisecond, 300*time.Millisecond
 	rdb := redis.NewClient(opts)
 	defer rdb.Close()
 

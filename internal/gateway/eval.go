@@ -138,8 +138,12 @@ func (g *Gateway) handleEvalAudit(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(audit)
 }
 
-// callInternal makes a service-to-service JSON call.
+// callInternal makes a service-to-service JSON call (10 s timeout).
 func (g *Gateway) callInternal(ctx context.Context, u *Upstream, method, path string, in, out any) (int, error) {
+	return g.callInternalTimeout(ctx, u, method, path, in, out, 10*time.Second)
+}
+
+func (g *Gateway) callInternalTimeout(ctx context.Context, u *Upstream, method, path string, in, out any, timeout time.Duration) (int, error) {
 	var body io.Reader
 	if in != nil {
 		b, err := json.Marshal(in)
@@ -148,7 +152,7 @@ func (g *Gateway) callInternal(ctx context.Context, u *Upstream, method, path st
 		}
 		body = bytes.NewReader(b)
 	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, method, u.URL.String()+path, body)
 	if err != nil {

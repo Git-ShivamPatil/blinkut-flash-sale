@@ -123,48 +123,52 @@ func (p *Provider) SetFaults(ctx context.Context, f Faults, ttl time.Duration) e
 // ErrNotFound means no such payment.
 var ErrNotFound = errors.New("payment not found")
 
+// createScript creates a payment and its order index in one atomic step.
+// An earlier version wrote the two keys separately: when Redis stalled
+// between the writes, the order pointed at a payment that did not exist and
+// every retry failed until the merchant's timeout cancelled the order. Now
+// both keys appear together or not at all, and a dangling order key from that
+// older layout is repaired by reusing its id.
+var createScript = redis.NewScript(`
+local id = ARGV[1]
+local existing = redis.call('GET', KEYS[1])
+if existing then
+  if redis.call('EXISTS', 'pay:p:' .. existing) == 1 then
+    return {existing, 0}
+  end
+  id = existing
+end
+redis.call('SET', KEYS[1], id, 'EX', 604800)
+local pk = 'pay:p:' .. id
+redis.call('HSET', pk, 'payment_id', id, 'order_id', ARGV[2], 'amount', ARGV[3], 'currency', ARGV[4],
+  'status', 'pending', 'scenario', ARGV[5], 'correlation_id', ARGV[6], 'created_at', ARGV[7])
+redis.call('EXPIRE', pk, 604800)
+if tonumber(ARGV[8]) >= 0 then
+  redis.call('ZADD', KEYS[2], ARGV[8], 'decide:' .. id)
+end
+return {id, 1}
+`)
+
 // Create starts a payment for an order. A second call for the same order
 // returns the first payment: the provider never charges an order twice.
 func (p *Provider) Create(ctx context.Context, orderID string, amount int64, currency, scenario string) (Payment, bool, error) {
-	id := newPaymentID()
-	ok, err := p.rdb.SetNX(ctx, orderKey(orderID), id, 7*24*time.Hour).Result()
-	if err != nil {
-		return Payment{}, false, err
-	}
-	if !ok {
-		existing, err := p.rdb.Get(ctx, orderKey(orderID)).Result()
-		if err != nil {
-			return Payment{}, false, err
-		}
-		pay, err := p.Get(ctx, existing)
-		return pay, false, err
-	}
-	pay := Payment{
-		PaymentID: id, OrderID: orderID, Amount: amount, Currency: currency, Status: StatusPending,
-		Scenario: scenario, CorrelationID: reqctx.CorrelationID(ctx), CreatedAt: time.Now().Unix(),
-	}
-	if err := p.save(ctx, pay); err != nil {
-		return Payment{}, false, err
-	}
 	f := p.Faults(ctx)
 	due := nowMs() + jitter(f.MinDelayMs, f.MaxDelayMs)
 	switch scenario {
 	case "timeout":
-		return pay, true, nil // never decides: the merchant's timeout must handle it
+		due = -1 // never decides: the merchant's timeout must handle it
 	case "late":
 		due = nowMs() + p.lateAfter.Milliseconds()
 	}
-	if err := p.rdb.ZAdd(ctx, keyJobs, redis.Z{Score: float64(due), Member: "decide:" + id}).Err(); err != nil {
-		return Payment{}, false, err
+	res, err := createScript.Run(ctx, p.rdb, []string{orderKey(orderID), keyJobs},
+		newPaymentID(), orderID, amount, currency, scenario, reqctx.CorrelationID(ctx), time.Now().Unix(), due).Slice()
+	if err != nil || len(res) != 2 {
+		return Payment{}, false, fmt.Errorf("create payment: %v", err)
 	}
-	return pay, true, nil
-}
-
-func (p *Provider) save(ctx context.Context, pay Payment) error {
-	return p.rdb.HSet(ctx, payKey(pay.PaymentID), map[string]any{
-		"payment_id": pay.PaymentID, "order_id": pay.OrderID, "amount": pay.Amount, "currency": pay.Currency,
-		"status": pay.Status, "scenario": pay.Scenario, "correlation_id": pay.CorrelationID, "created_at": pay.CreatedAt,
-	}).Err()
+	id, _ := res[0].(string)
+	created, _ := res[1].(int64)
+	pay, err := p.Get(ctx, id)
+	return pay, created == 1, err
 }
 
 // Get returns a payment.

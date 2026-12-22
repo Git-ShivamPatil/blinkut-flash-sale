@@ -22,6 +22,12 @@ x-logging: &logging
 x-app: &app
   image: blinkut-app:dev
   restart: unless-stopped
+  # Hard cap per service, and a Go soft limit below it: the runtime collects
+  # garbage harder near the limit instead of growing until the kernel kills
+  # it. One misbehaving service cannot starve the others on a small server.
+  mem_limit: 384m
+  ulimits:
+    nofile: { soft: 65536, hard: 65536 }
   logging:
     driver: json-file
     options:
@@ -29,6 +35,7 @@ x-app: &app
       max-file: "5"
 
 x-app-env: &app-env
+  GOMEMLIMIT: 320MiB
   LOG_LEVEL: ${LOG_LEVEL:-info}
   ACCESS_LOG_SAMPLE: ${ACCESS_LOG_SAMPLE:-0.1}
   KAFKA_BROKERS: redpanda:9092
@@ -40,6 +47,7 @@ x-app-env: &app-env
 services:
   postgres:
     image: postgres:18.7-alpine
+    mem_limit: 2g
     <<: [*restart, *logging]
     environment:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
@@ -77,6 +85,7 @@ services:
 
   redis:
     image: redis:8.12-alpine
+    mem_limit: 640m
     <<: [*restart, *logging]
     # Redis holds caches, rate-limit buckets, the waiting room and the stock
     # admission gate. All of it can be rebuilt from Postgres, so no persistence.
@@ -101,6 +110,7 @@ services:
 
   redpanda:
     image: redpandadata/redpanda:v26.3.2
+    mem_limit: 1600m
     <<: [*restart, *logging]
     command:
       - redpanda
@@ -139,6 +149,7 @@ services:
 
   prometheus:
     image: prom/prometheus:v3.17.0
+    mem_limit: 768m
     <<: [*restart, *logging]
     command:
       - --config.file=/etc/prometheus/prometheus.yml
@@ -153,6 +164,7 @@ services:
 
   loki:
     image: grafana/loki:3.7.11
+    mem_limit: 768m
     <<: [*restart, *logging]
     command: ["-config.file=/etc/loki/loki.yaml"]
     volumes:
@@ -161,6 +173,7 @@ services:
 
   alloy:
     image: grafana/alloy:v1.23.0
+    mem_limit: 384m
     <<: [*restart, *logging]
     command:
       - run
@@ -176,6 +189,7 @@ services:
 
   grafana:
     image: grafana/grafana:13.4.0
+    mem_limit: 384m
     <<: [*restart, *logging]
     environment:
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD in .env}
@@ -203,7 +217,7 @@ services:
     command: ["/app/inventory"]
     environment:
       <<: *app-env
-      INVENTORY_DATABASE_URL: postgres://inventory:${INVENTORY_DB_PASSWORD}@postgres:5432/inventory?sslmode=disable
+      INVENTORY_DATABASE_URL: postgres://inventory:${INVENTORY_DB_PASSWORD}@postgres:5432/inventory?sslmode=disable&statement_timeout=15000&idle_in_transaction_session_timeout=30000
       DB_MAX_CONNS: ${INVENTORY_DB_MAX_CONNS:-40}
     depends_on:
       postgres:
@@ -216,7 +230,7 @@ services:
     command: ["/app/checkout"]
     environment:
       <<: *app-env
-      CHECKOUT_DATABASE_URL: postgres://checkout:${CHECKOUT_DB_PASSWORD}@postgres:5432/checkout?sslmode=disable
+      CHECKOUT_DATABASE_URL: postgres://checkout:${CHECKOUT_DB_PASSWORD}@postgres:5432/checkout?sslmode=disable&statement_timeout=15000&idle_in_transaction_session_timeout=30000
       DB_MAX_CONNS: ${CHECKOUT_DB_MAX_CONNS:-40}
       PAYMENT_WEBHOOK_SECRET: ${PAYMENT_WEBHOOK_SECRET:?set PAYMENT_WEBHOOK_SECRET in .env}
       MOCK_CONTROLS: ${MOCK_CONTROLS:-false}
@@ -233,7 +247,7 @@ services:
     command: ["/app/catalog"]
     environment:
       <<: *app-env
-      CATALOG_DATABASE_URL: postgres://catalog:${CATALOG_DB_PASSWORD}@postgres:5432/catalog?sslmode=disable
+      CATALOG_DATABASE_URL: postgres://catalog:${CATALOG_DB_PASSWORD}@postgres:5432/catalog?sslmode=disable&statement_timeout=15000&idle_in_transaction_session_timeout=30000
     depends_on:
       postgres:
         condition: service_healthy
@@ -245,7 +259,7 @@ services:
     command: ["/app/notification-worker"]
     environment:
       <<: *app-env
-      NOTIFICATION_DATABASE_URL: postgres://notification:${NOTIFICATION_DB_PASSWORD}@postgres:5432/notification?sslmode=disable
+      NOTIFICATION_DATABASE_URL: postgres://notification:${NOTIFICATION_DB_PASSWORD}@postgres:5432/notification?sslmode=disable&statement_timeout=15000&idle_in_transaction_session_timeout=30000
       CHAOS_NOTIFY_FAIL_RATE: ${CHAOS_NOTIFY_FAIL_RATE:-0}
     depends_on:
       postgres:
@@ -310,6 +324,7 @@ services:
 
   caddy:
     image: caddy:2.11-alpine
+    mem_limit: 256m
     restart: unless-stopped
     <<: *logging
     environment:

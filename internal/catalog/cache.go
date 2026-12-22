@@ -158,6 +158,10 @@ func (c *Cache) getL2(ctx context.Context, key string, gen int64) (Page, bool) {
 // before the database read. gen < 0 means Redis was unavailable.
 func (c *Cache) Put(ctx context.Context, store, key string, gen int64, p Page) {
 	if gen >= 0 {
+		// Every Redis call has a short deadline: a slow or frozen Redis must
+		// cost a read a few milliseconds, never the request.
+		ctx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+		defer cancel()
 		pipe := c.rdb.Pipeline()
 		pipe.HSet(ctx, pageKeyL2(key, gen), "body", p.Body, "etag", p.ETag)
 		pipe.Expire(ctx, pageKeyL2(key, gen), c.l2TTL)
@@ -221,6 +225,8 @@ func (c *Cache) markStale(store string) {
 // Invalidate makes every cached copy of a store's pages out of date.
 func (c *Cache) Invalidate(ctx context.Context, store string) {
 	c.markStale(store)
+	ctx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer cancel()
 	if err := c.rdb.Incr(ctx, genKey(store)).Err(); err != nil {
 		logx.L().Warn("cache invalidation failed; the L1 TTL bounds staleness", "store_id", store, "error", err.Error())
 		return
@@ -260,6 +266,8 @@ func (c *Cache) Listen(ctx context.Context) {
 
 // SetFlash keeps the gateway's set of flash products in sync.
 func (c *Cache) SetFlash(ctx context.Context, productID string, flash bool) {
+	ctx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer cancel()
 	if flash {
 		c.rdb.SAdd(ctx, rediskeys.FlashProducts, productID)
 	} else {

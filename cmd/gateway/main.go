@@ -29,6 +29,8 @@ func main() {
 		os.Exit(2)
 	}
 	ropts.PoolSize = config.Int("REDIS_POOL_SIZE", 256)
+	// Fail fast: limits and the waiting room fail open when Redis is slow.
+	ropts.DialTimeout, ropts.ReadTimeout, ropts.WriteTimeout, ropts.PoolTimeout = 500*time.Millisecond, 200*time.Millisecond, 200*time.Millisecond, 200*time.Millisecond
 	rdb := redis.NewClient(ropts)
 	defer rdb.Close()
 

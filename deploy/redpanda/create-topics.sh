@@ -18,6 +18,8 @@ done
 
 # Topics are created on purpose, never by a typo in a producer.
 $RPK cluster config set auto_create_topics_enabled false
+# A restarted consumer should resume at once, not wait for more members.
+$RPK cluster config set group_initial_rebalance_delay 0
 
 create() {
   topic="$1"; partitions="$2"; shift 2

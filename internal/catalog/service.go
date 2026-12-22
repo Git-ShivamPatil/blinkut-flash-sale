@@ -9,6 +9,7 @@ import (
 	"math"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -142,6 +143,7 @@ func (s *Service) Routes(mux *http.ServeMux, svcAuth *auth.Services) {
 	mux.Handle("GET /api/stores/{storeId}/restock-suggestions", fromGateway(http.HandlerFunc(s.handleRestock)))
 	mux.Handle("POST /internal/replay", fromGateway(http.HandlerFunc(s.handleReplay)))
 	mux.Handle("GET /internal/status", svcAuth.Require("gateway", "ops-copilot")(http.HandlerFunc(s.handleStatus)))
+	mux.Handle("GET /internal/summary", svcAuth.Require("gateway", "ops-copilot")(http.HandlerFunc(s.handleSummary)))
 }
 
 const (
@@ -376,3 +378,22 @@ func queryInt(r *http.Request, key string, def, min, max int) int {
 }
 
 func round2(f float64) float64 { return math.Round(f*100) / 100 }
+
+// handleSummary totals the read model for products whose id starts with a
+// prefix, to compare with inventory's audit after a large run.
+func (s *Service) handleSummary(w http.ResponseWriter, r *http.Request) {
+	prefix := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(r.URL.Query().Get("product_prefix")) + "%"
+	var skus, total, available, reserved, sold int64
+	var newest *time.Time
+	err := s.pool.QueryRow(r.Context(), `
+		SELECT count(*), coalesce(sum(total), 0), coalesce(sum(available), 0), coalesce(sum(reserved), 0),
+		       coalesce(sum(sold), 0), max(as_of)
+		  FROM store_products WHERE product_id LIKE $1`, prefix).Scan(&skus, &total, &available, &reserved, &sold, &newest)
+	if err != nil {
+		httpx.WriteError(w, r, http.StatusServiceUnavailable, httpx.Error{Error: "UNAVAILABLE", Message: err.Error(), RetryAfterSeconds: 1})
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"skus": skus, "total": total, "available": available, "reserved": reserved, "sold": sold, "newest_event": newest,
+	})
+}

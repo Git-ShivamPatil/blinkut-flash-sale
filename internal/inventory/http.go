@@ -28,6 +28,8 @@ func Routes(mux *http.ServeMux, svc *Service, svcAuth *auth.Services) {
 	mux.Handle("POST /internal/seed", fromGateway(http.HandlerFunc(svc.handleSeed)))
 	mux.Handle("GET /internal/stock/{storeId}/{productId}/audit", forOps(http.HandlerFunc(svc.handleAudit)))
 	mux.Handle("POST /internal/chaos", forOps(http.HandlerFunc(svc.handleChaos)))
+	mux.Handle("POST /internal/seed-bulk", fromGateway(http.HandlerFunc(svc.handleBulkSeed)))
+	mux.Handle("GET /internal/audit-summary", forOps(http.HandlerFunc(svc.handleSummary)))
 }
 
 type reserveRequest struct {
