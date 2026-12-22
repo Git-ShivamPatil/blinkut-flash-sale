@@ -90,6 +90,8 @@ def main():
     users = setup["users"]
     print(f"seeded {args.orders} units at {store}; buying them with {len(users)} users")
 
+    restarted_at = []
+
     def chaos():
         time.sleep(1.5)
         print("  !! kill -9 catalog and notification-worker (mid-flow)")
@@ -97,6 +99,7 @@ def main():
         time.sleep(5)
         print("  .. restarting them")
         compose("up", "-d", "catalog", "notification-worker")
+        restarted_at.append(time.time())
 
     t = threading.Thread(target=chaos)
     t.start()
@@ -125,9 +128,19 @@ def main():
             break
         time.sleep(1)
 
+    # The read model is eventually consistent: poll until it matches the
+    # source of truth, and report how long the restarted projector took.
     s, audit = call(base, "GET", f"/api/eval/audit?store_id={store}&product_id={product}")
-    s, page = call(base, "GET", f"/api/stores/{store}/products")
-    view = next((p for p in (page or {}).get("products", []) if p["product_id"] == product), {})
+    deadline = time.time() + 90
+    view = {}
+    while time.time() < deadline:
+        s, page = call(base, "GET", f"/api/stores/{store}/products")
+        view = next((p for p in (page or {}).get("products", []) if p["product_id"] == product), {})
+        if view.get("sold") == audit.get("sold") and view.get("available") == audit.get("available"):
+            break
+        time.sleep(0.5)
+    if restarted_at:
+        print(f"read model converged {time.time() - restarted_at[0]:.1f}s after the consumers were restarted")
     dupes = psql("notification", "select count(*) from (select order_id from notifications group by order_id, kind having count(*) > 1) d")
     lag = compose("exec", "-T", "redpanda", "rpk", "group", "describe", "notification-worker", "catalog-projector")
 

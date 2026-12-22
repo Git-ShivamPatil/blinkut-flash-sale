@@ -99,6 +99,15 @@ func (c *Consumer) Run(ctx context.Context) error {
 		kgo.ConsumeTopics(c.Topics...),
 		kgo.DisableAutoCommit(),
 		kgo.BlockRebalanceOnPoll(),
+		// A member that dies without leaving (kill -9, OOM, power loss) keeps
+		// its partitions until its session times out; the client default of
+		// 45 s meant a crashed projector's replacement sat idle that long
+		// (measured: the read model converged 39 s after the restart). 10 s
+		// with a heartbeat every second bounds that gap; a false eviction
+		// (a 10 s stall) only costs a rebalance, because handlers are
+		// idempotent and offsets are committed after processing.
+		kgo.SessionTimeout(10*time.Second),
+		kgo.HeartbeatInterval(time.Second),
 		kgo.FetchMaxWait(250*time.Millisecond),
 		kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()),
 	)
