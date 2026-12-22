@@ -92,7 +92,7 @@ For demos, `X-Mock-Payment` on checkout asks the mock for an outcome: `succeed`,
 | Conformance (black box, grader-style) | `python3 scripts/conformance.py --base $BASE --admin-token $ADMIN_TOKEN [--slow]` | 43 checks (47 with `--slow`): the contract, saga outcomes, a 300-user hammer, idempotency race, catalog freshness, replay; `--slow` adds timeout and late-success refund |
 | Chaos (G1) | `python3 scripts/chaos_kill_consumer.py --base $BASE` | SIGKILLs the catalog projector and the notification worker during 300 purchases |
 | Chaos (M5) | `python3 scripts/chaos_inventory_down.py --base $BASE` | Stops inventory: catalog keeps answering from the read model; reserve fails fast with 503 + Retry-After; recovery |
-| Failure drills | `python3 scripts/chaos_drills.py --base $BASE all` | Kafka outage, Redis freeze, Postgres restart, payment provider outage during live purchases; 6 invariants checked after each |
+| Failure drills | `python3 scripts/chaos_drills.py --base $BASE all` | Kafka outage, Redis freeze, Postgres restart, payment provider outage during live purchases; 7 invariants checked after each, including "no event dead-lettered" |
 | Load (M6) | `k6 run -e BASE_URL=$BASE [-e PROFILE=smoke] loadtest/flash-sale.js` | Browse + buy at up to 3,000 req/s, then a stock audit; fails unless oversell is 0 |
 | Festival scale | `k6 run -e BASE_URL=$BASE -e ADMIN_TOKEN=$ADMIN_TOKEN loadtest/festival.js` | The brief's own scenario: 500 stores × 20 products, 50,000 units seeded at once, bought until sold out, then the whole festival audited in one query |
 | DLQ replay (G2) | `go run ./cmd/dlq-replay -topic order.events.v1.dlq -list` | List, then `-group <consumer>` to replay |
@@ -149,3 +149,4 @@ hand or by tests, and what was decided without AI.
 | 22 Dec | Claude Code | k6 script and load tuning (log sampling, local per-IP limits, batched projection) | Smoke and full runs; oversell 0 in every run |
 | 22 Dec | Claude Code | Large-data hardening (backlog draining, batched retention, expiry storms, catalog stale-while-revalidate, pagination) | Tests: 4,500 simultaneous expiries, 12,345-row retention; smoke run showed 3× fewer catalog database reads |
 | 22 Dec | Claude Code | Failure drills and the fixes they forced (Redis deadlines, atomic payment creation, waiting-room cold start, unique bulk event ids) | Each bug reproduced first, then fixed and re-run: drills 24/24 checks, festival audit 0 oversold |
+| 22 Dec | Claude Code | Consumer robustness: 10 s group session timeout; database outages retried instead of dead-lettered | Measured before and after: crashed-consumer recovery 39.1 s → 4.6 s; a 20 s Postgres outage dead-lettered 4 events → 0; drills 28/28 with a new no-dead-letter check |

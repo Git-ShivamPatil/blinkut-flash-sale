@@ -59,11 +59,12 @@ func main() {
 	workers.Go(func() { svc.RunSweeper(ctx, config.Millis("SWEEP_INTERVAL_MS", 500)) })
 	workers.Go(func() {
 		c := &kafka.Consumer{
-			Brokers:  brokers,
-			Group:    inventory.OrderSyncGroup,
-			Topics:   []string{events.TopicOrders},
-			Handler:  svc.HandleOrderEvent,
-			Producer: producer,
+			Brokers:   brokers,
+			Group:     inventory.OrderSyncGroup,
+			Topics:    []string{events.TopicOrders},
+			Handler:   svc.HandleOrderEvent,
+			Transient: pg.Unavailable,
+			Producer:  producer,
 		}
 		if err := c.Run(ctx); err != nil {
 			log.Error("order consumer stopped", "error", err.Error())

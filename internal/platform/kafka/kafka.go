@@ -82,8 +82,34 @@ type Consumer struct {
 	Handler      Handler
 	BatchHandler BatchHandler
 	MaxAttempts  int
+	// Transient reports errors caused by an unavailable dependency (the
+	// database is down, a connection was refused or reset, a timeout).
+	// Those are retried until the dependency is back instead of being
+	// dead-lettered: the DLQ is for events that cannot be processed, not for
+	// an outage that would fail every event the same way. Optional; without
+	// it every error counts towards MaxAttempts.
+	Transient func(error) bool
 	// Producer publishes dead letters. Required.
 	Producer *kgo.Client
+}
+
+// maxBackoff caps the wait between retries of one record.
+const maxBackoff = 5 * time.Second
+
+// retryPlan decides, after attempt number attempt failed with err, whether
+// to retry the record and how long to wait first. A permanent error never
+// retries; a transient one always does (with capped backoff); any other
+// error retries until MaxAttempts.
+func (c *Consumer) retryPlan(err error, attempt int) (retry bool, wait time.Duration) {
+	if errors.Is(err, ErrPermanent) {
+		return false, 0
+	}
+	transient := c.Transient != nil && c.Transient(err)
+	if !transient && attempt >= c.MaxAttempts {
+		return false, 0
+	}
+	wait = 100 * time.Millisecond << uint(min(attempt-1, 6))
+	return true, min(wait, maxBackoff)
 }
 
 // Run consumes until ctx is cancelled. Offsets are committed only after the
@@ -175,7 +201,9 @@ func (c *Consumer) handle(ctx context.Context, rec *kgo.Record) {
 	}
 
 	var err error
-	for attempt := 1; attempt <= c.MaxAttempts; attempt++ {
+	attempt := 0
+	for {
+		attempt++
 		err = c.Handler(rctx, env, rec)
 		if err == nil {
 			consumed.WithLabelValues(c.Group, env.EventType, "ok").Inc()
@@ -184,22 +212,26 @@ func (c *Consumer) handle(ctx context.Context, rec *kgo.Record) {
 			}
 			return
 		}
-		if errors.Is(err, ErrPermanent) || ctx.Err() != nil {
+		if ctx.Err() != nil {
+			return // shutting down: the record is not committed and will be redelivered
+		}
+		retry, wait := c.retryPlan(err, attempt)
+		if !retry {
 			break
 		}
 		consumed.WithLabelValues(c.Group, env.EventType, "retry").Inc()
-		log.Warn("handler failed, retrying", "attempt", attempt, "error", err.Error())
-		backoff := time.Duration(1<<uint(attempt-1)) * 100 * time.Millisecond
+		// A long outage retries every few seconds; log the first attempts
+		// and then every tenth, so the logs show the outage without a flood.
+		if attempt <= 3 || attempt%10 == 0 {
+			log.Warn("handler failed, retrying", "attempt", attempt, "in", wait.String(), "error", err.Error())
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(backoff):
+		case <-time.After(wait):
 		}
 	}
-	if ctx.Err() != nil {
-		return // shutting down: the record is not committed and will be redelivered
-	}
-	c.deadLetter(ctx, rec, err, c.MaxAttempts)
+	c.deadLetter(ctx, rec, err, attempt)
 	consumed.WithLabelValues(c.Group, env.EventType, "dlq").Inc()
 	log.Error("event sent to DLQ after retries", "error", err.Error())
 }

@@ -63,6 +63,19 @@ def psql(db, sql):
     return out.stdout.strip()
 
 
+def dead_letters():
+    """Total records ever written to the dead-letter topics (high watermarks)."""
+    total = 0
+    for topic in ("inventory.events.v1.dlq", "order.events.v1.dlq"):
+        out = subprocess.run(["docker", "compose", "exec", "-T", "redpanda", "rpk", "topic", "describe", topic, "-p"],
+                             capture_output=True, text=True).stdout
+        for line in out.splitlines():
+            parts = line.split()
+            if parts and parts[0].isdigit():
+                total += int(parts[-1])
+    return total
+
+
 class Traffic:
     """Buys one unit per request at a steady rate until stopped."""
 
@@ -109,7 +122,7 @@ class Traffic:
                 time.sleep(1 / self.rate)
 
 
-def settle_and_check(base, store, product, orders, timeout=200):
+def settle_and_check(base, store, product, orders, dlq_before, timeout=200):
     """Waits for every order to finish, then checks every invariant."""
     ids = ",".join(f"'{o}'" for o in orders) or "NULL"
     deadline = time.time() + timeout
@@ -144,6 +157,9 @@ def settle_and_check(base, store, product, orders, timeout=200):
          f"catalog sold={view.get('sold')} available={view.get('available')}"),
         ("one notification per confirmed order", sent == confirmed and dupes == "0", f"sent={sent} duplicates={dupes}"),
         ("outboxes fully drained", sum(backlog.values()) == 0, f"unpublished {backlog}"),
+        # An outage must delay events, never dead-letter them: a dead letter
+        # is work that needs a manual replay.
+        ("no event dead-lettered", dead_letters() == dlq_before, f"dead letters before={dlq_before} after={dead_letters()}"),
     ]
 
 
@@ -152,6 +168,7 @@ def drill(base, name, break_it, fix_it, outage_s, rate=15, stock=5000):
     s, setup = call(base, "POST", "/api/eval/setup", {"store_id": store, "product_id": product, "stock": stock, "users": 200})
     assert s == 200, setup
     tokens = [u["token"] for u in setup["users"]]
+    dlq_before = dead_letters()
     traffic = Traffic(base, store, product, tokens, rate)
     t = threading.Thread(target=traffic.run)
     t.start()
@@ -171,7 +188,7 @@ def drill(base, name, break_it, fix_it, outage_s, rate=15, stock=5000):
     traffic.stop.set()
     t.join()
     print(f"  settling {len(traffic.orders)} orders…")
-    checks = settle_and_check(base, store, product, traffic.orders)
+    checks = settle_and_check(base, store, product, traffic.orders, dlq_before)
     return {"name": name, "orders": len(traffic.orders), "codes": traffic.codes, "observed": observed, "checks": checks}
 
 

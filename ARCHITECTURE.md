@@ -258,14 +258,15 @@ with `stale: true`. ETags let clients revalidate with 304.
 Every row below is exercised by a script that breaks the dependency during live purchases
 and then checks the same invariants: nothing oversold and counters equal to their
 reservations, every order in a final state, units sold equal to confirmed orders, the
-catalog equal to inventory, one notification per confirmed order, and empty outboxes.
+catalog equal to inventory, one notification per confirmed order, empty outboxes, and no
+event dead-lettered (an outage may delay events, never park them).
 Results: [docs/evidence/chaos-drills-local.md](docs/evidence/chaos-drills-local.md).
 
 | Failure | What the system does meanwhile | How it recovers | Script |
 | --- | --- | --- | --- |
 | Redpanda down | Purchases continue; events wait in the outboxes (about 600 during a 20 s outage); consumers retry the connection | Relays drain in batches that grow to 5,000; consumers resume from committed offsets; the read model converges | `chaos_drills.py broker` |
 | Redis frozen | Rate limits and the waiting room fail open (the concurrency limits still guard upstreams); every Redis call has a 50–300 ms deadline, so the catalog serves from memory or Postgres; the payment mock pauses | Payments are created on retry, atomically and idempotently by order id | `chaos_drills.py redis` |
-| Postgres down | Reserve and checkout answer 503 with Retry-After within milliseconds; the catalog serves cached pages; relays, sweepers and consumers retry | Connection pools reconnect; nothing committed is lost, nothing uncommitted half-applies | `chaos_drills.py postgres` |
+| Postgres down | Reserve and checkout answer 503 with Retry-After within milliseconds; the catalog serves cached pages; relays and sweepers retry; consumers recognise "database unavailable" errors and retry them (backoff capped at 5 s) without committing past them, instead of dead-lettering events | Connection pools reconnect; nothing committed is lost, nothing uncommitted half-applies, no event needs a manual replay | `chaos_drills.py postgres` |
 | Payment provider down | Orders are created; payment creation is retried every 2 s; the payment window bounds the wait | Payments created on retry; a timed-out order first asks the provider, then is compensated | `chaos_drills.py payments` |
 | Inventory down | The catalog is unaffected (it never calls inventory); reserve fails fast with 503 | Gateway resumes forwarding | `chaos_inventory_down.py` |
 | A consumer is killed mid-batch | Its partitions stay assigned to the dead member until its session times out (10 s, down from the client default of 45 s); uncommitted records are then redelivered to the replacement | Idempotent handlers make the repeats no-ops; the read model converged 4.6 s after the restart (39 s with the old default) | `chaos_kill_consumer.py` |

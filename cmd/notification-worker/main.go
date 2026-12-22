@@ -49,7 +49,7 @@ func main() {
 	var workers app.Workers
 	workers.Go(func() {
 		c := &kafka.Consumer{Brokers: brokers, Group: notification.Group, Topics: []string{events.TopicOrders},
-			Handler: w.Handle, Producer: producer}
+			Handler: w.Handle, Transient: pg.Unavailable, Producer: producer}
 		if err := c.Run(ctx); err != nil {
 			log.Error("consumer stopped", "error", err.Error())
 		}

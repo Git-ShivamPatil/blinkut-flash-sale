@@ -22,6 +22,7 @@ import (
 	"github.com/Git-ShivamPatil/blinkut-flash-sale/internal/platform/httpx"
 	"github.com/Git-ShivamPatil/blinkut-flash-sale/internal/platform/kafka"
 	"github.com/Git-ShivamPatil/blinkut-flash-sale/internal/platform/logx"
+	"github.com/Git-ShivamPatil/blinkut-flash-sale/internal/platform/pg"
 )
 
 // ProductView is one product in a store page.
@@ -86,7 +87,8 @@ func (s *Service) startLocked() {
 		defer close(done)
 		c := &kafka.Consumer{
 			Brokers: s.brokers, Group: ProjectorGroup, Topics: []string{events.TopicInventory},
-			Handler: s.projector.Handle, BatchHandler: s.projector.HandleBatch, Producer: s.producer,
+			Handler: s.projector.Handle, BatchHandler: s.projector.HandleBatch,
+			Transient: pg.Unavailable, Producer: s.producer,
 		}
 		if err := c.Run(ctx); err != nil {
 			logx.L().Error("projector stopped", "error", err.Error())
