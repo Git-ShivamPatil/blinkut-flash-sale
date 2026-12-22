@@ -523,6 +523,107 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /api/orders/{id}/timeline:
+    get:
+      tags: [Orders]
+      operationId: getOrderTimeline
+      summary: The order's story across services
+      description: |
+        Every moment of the order that a service recorded, in time order: inventory's
+        reservation and hold, the order's creation, each webhook in checkout's inbox (or a
+        reconciliation with the provider when a webhook never came), the order's final
+        transition, when the outbox relay published each order event, and when inventory
+        applied the outcome. All steps share the order's `correlation_id`. `partial: true`
+        means inventory's part was unavailable. The caller must own the order.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/CorrelationId"
+      responses:
+        "200":
+          description: The timeline.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [order_id, status, steps]
+                properties:
+                  order_id: { type: string }
+                  reservation_id: { type: string }
+                  status: { type: string, enum: [PENDING_PAYMENT, CONFIRMED, CANCELLED] }
+                  correlation_id: { type: string }
+                  partial: { type: boolean }
+                  steps:
+                    type: array
+                    items:
+                      type: object
+                      required: [at, service, step]
+                      properties:
+                        at: { type: string, format: date-time }
+                        service: { type: string, examples: [inventory] }
+                        step: { type: string, examples: [units reserved] }
+                        detail: { type: string }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/public/stats:
+    get:
+      tags: [Operations]
+      operationId: publicStats
+      summary: A live, cached summary of the running system
+      description: |
+        Read-only and parameterless, cached for 5 seconds (the stock audit for 30): request
+        rate, 5xx share, p95 latencies of reserve, checkout and catalog reads, read-model lag,
+        outbox backlog, recent shedding, orders and dead letters in the last hour, inventory's
+        audit over every stock row (oversold units and mismatched rows, both always 0), and
+        the time of the next daily game-day incident. Latencies are `null` when there was no
+        traffic to measure. Public pages poll it.
+      security: []
+      responses:
+        "200":
+          description: The summary.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  at: { type: string, format: date-time }
+                  requests_per_second: { type: number }
+                  error_share: { type: number }
+                  reserve_p95_ms: { type: [number, "null"] }
+                  checkout_p95_ms: { type: [number, "null"] }
+                  catalog_p95_ms: { type: [number, "null"] }
+                  read_model_lag_p95_ms: { type: [number, "null"] }
+                  outbox_pending: { type: number }
+                  shed_last_minute: { type: number }
+                  orders_confirmed_last_hour: { type: number }
+                  reservations_last_hour: { type: number }
+                  dead_letters_last_hour: { type: number }
+                  audit:
+                    type: object
+                    properties:
+                      stock_rows: { type: integer }
+                      units: { type: integer }
+                      available: { type: integer }
+                      reserved: { type: integer }
+                      sold: { type: integer }
+                      oversold_units: { type: integer }
+                      mismatched_rows: { type: integer }
+                      at: { type: string, format: date-time }
+                  next_game_day: { type: string, format: date-time }
+                  problems: { type: array, items: { type: string } }
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
   /api/eval/setup:
     post:
       tags: [Evaluation]

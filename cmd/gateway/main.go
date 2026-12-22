@@ -80,6 +80,7 @@ func main() {
 		EvalMode:     config.Bool("EVAL_MODE", false),
 		EvalTokenTTL: config.Seconds("EVAL_TOKEN_TTL_SECONDS", 7*24*3600),
 		AdminToken:   config.String("ADMIN_TOKEN", ""),
+		CORS:         gateway.NewCORS(config.String("CORS_ORIGINS", "")),
 	}
 
 	var workers app.Workers

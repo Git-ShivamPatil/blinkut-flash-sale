@@ -43,6 +43,8 @@ open http://localhost:8000    # landing page, links to docs, dashboard and copil
 | `http://localhost:8000/grafana/` | Dashboard (anonymous, read-only) |
 | `http://localhost:8000/ops` | AI ops copilot |
 | `POST http://localhost:8000/api/ops/mcp` | MCP server (streamable HTTP) |
+| `GET http://localhost:8000/api/public/stats` | Live summary for public pages: rates, p95s, read-model lag, and a stock audit (0 oversold) |
+| `GET http://localhost:8000/api/orders/{id}/timeline` | One order's story across services (owner's token), with its correlation id |
 
 ## Test logins
 
@@ -89,7 +91,7 @@ For demos, `X-Mock-Payment` on checkout asks the mock for an outcome: `succeed`,
 | What | Command | Covers |
 | --- | --- | --- |
 | Unit + integration (real Postgres) | `TEST_PG_ADMIN_URL=postgres://postgres:<pw>@localhost:5432/postgres go test -race ./...` | 20 rounds of 2,000 concurrent reserves on 100 units (no oversell, no undersell), TTL, holds, epochs, idempotency, webhook signatures, time parsing |
-| Conformance (black box, grader-style) | `python3 scripts/conformance.py --base $BASE --admin-token $ADMIN_TOKEN [--slow]` | 49 checks (53 with `--slow`): the contract, saga outcomes, a 300-user hammer, idempotency race, catalog freshness, replay; trust boundary (forged identity headers, internal paths) and 429 + Retry-After; `--slow` adds timeout and late-success refund |
+| Conformance (black box, grader-style) | `python3 scripts/conformance.py --base $BASE --admin-token $ADMIN_TOKEN [--slow]` | 56 checks (60 with `--slow`): the contract, saga outcomes, a 300-user hammer, idempotency race, catalog freshness, replay; trust boundary (forged identity headers, internal paths) and 429 + Retry-After; the order timeline, public stats and CORS; `--slow` adds timeout and late-success refund |
 | Chaos (G1) | `python3 scripts/chaos_kill_consumer.py --base $BASE` | SIGKILLs the catalog projector and the notification worker during 300 purchases |
 | Chaos (M5) | `python3 scripts/chaos_inventory_down.py --base $BASE` | Stops inventory: catalog keeps answering from the read model; reserve fails fast with 503 + Retry-After; recovery |
 | Failure drills | `python3 scripts/chaos_drills.py --base $BASE all` | Kafka outage, Redis freeze, Postgres restart, payment provider outage during live purchases; 7 invariants checked after each, including "no event dead-lettered" |
@@ -149,4 +151,5 @@ hand or by tests, and what was decided without AI.
 | 22 Dec | Claude Code | k6 script and load tuning (log sampling, local per-IP limits, batched projection) | Smoke and full runs; oversell 0 in every run |
 | 22 Dec | Claude Code | Large-data hardening (backlog draining, batched retention, expiry storms, catalog stale-while-revalidate, pagination) | Tests: 4,500 simultaneous expiries, 12,345-row retention; smoke run showed 3× fewer catalog database reads |
 | 22 Dec | Claude Code | Failure drills and the fixes they forced (Redis deadlines, atomic payment creation, waiting-room cold start, unique bulk event ids) | Each bug reproduced first, then fixed and re-run: drills 24/24 checks, festival audit 0 oversold |
+| 22 Dec | Claude Code | Endpoints for the portfolio project page: CORS for its origins, a cached public stats summary with a live stock audit, the order timeline across services | Conformance: timeline steps in order and owner-only, stats audit 0 oversold, CORS allowed and refused (56/56); unit tests for CORS |
 | 22 Dec | Claude Code | Consumer robustness: 10 s group session timeout; database outages retried instead of dead-lettered | Measured before and after: crashed-consumer recovery 39.1 s → 4.6 s; a 20 s Postgres outage dead-lettered 4 events → 0; drills 28/28 with a new no-dead-letter check |

@@ -25,6 +25,7 @@ func Routes(mux *http.ServeMux, svc *Service, svcAuth *auth.Services) {
 	mux.Handle("GET /api/reservations/{id}", fromGateway(http.HandlerFunc(svc.handleGet)))
 
 	mux.Handle("POST /internal/reservations/{id}/hold", fromCheckout(http.HandlerFunc(svc.handleHold)))
+	mux.Handle("GET /internal/reservations/{id}/trace", fromCheckout(http.HandlerFunc(svc.handleTrace)))
 	mux.Handle("POST /internal/seed", fromGateway(http.HandlerFunc(svc.handleSeed)))
 	mux.Handle("GET /internal/stock/{storeId}/{productId}/audit", forOps(http.HandlerFunc(svc.handleAudit)))
 	mux.Handle("POST /internal/chaos", forOps(http.HandlerFunc(svc.handleChaos)))

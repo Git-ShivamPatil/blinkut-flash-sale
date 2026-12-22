@@ -20,6 +20,7 @@ func Routes(mux *http.ServeMux, svc *Service, svcAuth *auth.Services) {
 	fromGateway := svcAuth.Require("gateway")
 	mux.Handle("POST /api/checkout", fromGateway(http.HandlerFunc(svc.handleCheckout)))
 	mux.Handle("GET /api/orders/{id}", fromGateway(http.HandlerFunc(svc.handleGetOrder)))
+	mux.Handle("GET /api/orders/{id}/timeline", fromGateway(http.HandlerFunc(svc.handleTimeline)))
 	mux.Handle("POST /api/payments/webhook", fromGateway(http.HandlerFunc(svc.handleWebhook)))
 }
 

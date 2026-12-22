@@ -358,6 +358,46 @@ def test_security(base):
           f"{len(shed)} responses, Retry-After values {sorted(set(shed))[:5]}")
 
 
+def test_page_api(base):
+    print("\n== Endpoints behind the project page (timeline, public stats, CORS)")
+    store, product, us = setup(base, stock=2, users=2)
+    owner, other = us[0]["token"], us[1]["token"]
+    s, r, _ = reserve(base, owner, store, product, 1)
+    s, o, _ = checkout(base, owner, r["reservation_id"], scenario="succeed")
+    wait_status(base, o["id"], {"CONFIRMED"}, token=owner)
+    steps, deadline = [], time.time() + 15
+    while time.time() < deadline:  # inventory applies order.confirmed asynchronously
+        s, t, _ = call(base, "GET", f"/api/orders/{o['id']}/timeline", token=owner)
+        steps = [x["step"] for x in (t.get("steps") or [])] if s == 200 else []
+        if "units sold" in steps:
+            break
+        time.sleep(0.25)
+    want = ["units reserved", "held for checkout", "order created", "signed webhook received", "order CONFIRMED", "units sold"]
+    check("order timeline shows every step, in order",
+          s == 200 and [x for x in steps if x in want] == want, f"{s} {steps}")
+    check("timeline steps carry the order's correlation id", s == 200 and bool(t.get("correlation_id")), str(t)[:200])
+    s, _, _ = call(base, "GET", f"/api/orders/{o['id']}/timeline", token=other)
+    check("another user cannot read the timeline", s == 403, str(s))
+
+    s, st, _ = call(base, "GET", "/api/public/stats")
+    audit_ok = s == 200 and (st.get("audit") is None or (st["audit"]["oversold_units"] == 0 and st["audit"]["mismatched_rows"] == 0))
+    check("public stats answer, and the live audit says 0 oversold", audit_ok and "requests_per_second" in st, f"{s} {str(st)[:200]}")
+
+    origin = "https://www.shivamsfolio.com"
+    s, _, h = call(base, "OPTIONS", "/api/cart/reserve",
+                   headers={"Origin": origin, "Access-Control-Request-Method": "POST",
+                            "Access-Control-Request-Headers": "authorization,content-type"})
+    if s == 405:
+        print("  (CORS is not configured on this deployment; skipping the CORS checks)")
+        return
+    check("CORS preflight from the portfolio is allowed", s == 204 and h.get("Access-Control-Allow-Origin") == origin, f"{s} {h}")
+    s, _, h = call(base, "GET", f"/api/stores/{store}/products", headers={"Origin": origin})
+    check("responses to the portfolio carry CORS headers", h.get("Access-Control-Allow-Origin") == origin, str(h))
+    s, _, h = call(base, "OPTIONS", "/api/cart/reserve",
+                   headers={"Origin": "https://evil.example.com", "Access-Control-Request-Method": "POST"})
+    check("CORS refuses other origins", s == 403 and "Access-Control-Allow-Origin" not in h, f"{s} {h}")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--base", default="http://localhost:8000")
@@ -376,6 +416,7 @@ def main():
     test_idempotency_race(base)
     test_catalog(base)
     test_security(base)
+    test_page_api(base)
     if args.admin_token:
         test_replay(base, args.admin_token)
     if args.slow:

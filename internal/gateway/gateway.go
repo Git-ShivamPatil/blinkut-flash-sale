@@ -57,6 +57,9 @@ type Config struct {
 	EvalMode                          bool
 	EvalTokenTTL                      time.Duration
 	AdminToken                        string
+	// CORS lists the browser origins (the portfolio's project page) that may
+	// call the public API. Nil or empty: no CORS headers at all.
+	CORS *CORS
 }
 
 // Gateway holds the routing table and the protections.
@@ -77,36 +80,44 @@ func New(cfg Config, mux *http.ServeMux) *Gateway {
 		}
 	}
 	l := cfg.Limits
+	// Every public route answers browsers on the allowed origins (CORS);
+	// admin routes are for operators and stay out of it.
+	handle := func(pattern string, h http.Handler) { mux.Handle(pattern, cfg.CORS.Wrap(h)) }
+	if cfg.CORS.enabled() {
+		mux.HandleFunc("OPTIONS /api/", cfg.CORS.Preflight)
+	}
 
 	// Catalog: public, per-IP limited, served from the read model.
-	mux.Handle("GET /api/stores/{storeId}/products", g.public(l.PerIP, cfg.Catalog))
-	mux.Handle("GET /api/stores/{storeId}/restock-suggestions", g.public(l.PerIP, cfg.Catalog))
+	handle("GET /api/stores/{storeId}/products", g.public(l.PerIP, cfg.Catalog))
+	handle("GET /api/stores/{storeId}/restock-suggestions", g.public(l.PerIP, cfg.Catalog))
 
 	// Cart: customer token, per-user limits, waiting room on flash products.
-	mux.Handle("POST /api/cart/reserve", g.customer(l.ReservePerUser, cfg.Inventory, g.waitingRoom))
-	mux.Handle("POST /api/cart/release", g.customer(l.OtherPerUser, cfg.Inventory, nil))
-	mux.Handle("GET /api/reservations/{id}", g.customer(l.OtherPerUser, cfg.Inventory, nil))
-	mux.Handle("POST /api/cart/reserve-nearest", g.customer(l.ReservePerUser, cfg.Inventory, nil))
+	handle("POST /api/cart/reserve", g.customer(l.ReservePerUser, cfg.Inventory, g.waitingRoom))
+	handle("POST /api/cart/release", g.customer(l.OtherPerUser, cfg.Inventory, nil))
+	handle("GET /api/reservations/{id}", g.customer(l.OtherPerUser, cfg.Inventory, nil))
+	handle("POST /api/cart/reserve-nearest", g.customer(l.ReservePerUser, cfg.Inventory, nil))
 
 	// Checkout and orders.
-	mux.Handle("POST /api/checkout", g.customer(l.CheckoutPerUser, cfg.Checkout, nil))
-	mux.Handle("GET /api/orders/{id}", g.optionalCustomer(l.OtherPerUser, l.PerIP, cfg.Checkout))
+	handle("POST /api/checkout", g.customer(l.CheckoutPerUser, cfg.Checkout, nil))
+	handle("GET /api/orders/{id}", g.optionalCustomer(l.OtherPerUser, l.PerIP, cfg.Checkout))
+	handle("GET /api/orders/{id}/timeline", g.customer(l.OtherPerUser, cfg.Checkout, nil))
 
 	// Payment provider callbacks: no customer token; the checkout service
 	// verifies the HMAC signature over the untouched raw body.
-	mux.Handle("POST /api/payments/webhook", g.public(l.PerIP, cfg.Checkout))
+	handle("POST /api/payments/webhook", g.public(l.PerIP, cfg.Checkout))
 
-	// AI ops copilot.
+	// AI ops copilot, and the cached public summary of the running system.
 	if cfg.Ops != nil {
-		mux.Handle("POST /api/ops/ask", g.public(l.OpsPerIP, cfg.Ops))
-		mux.Handle("POST /api/ops/mcp", g.public(l.MCPPerIP, cfg.Ops))
-		mux.Handle("GET /api/ops/", g.public(l.PerIP, cfg.Ops))
+		handle("POST /api/ops/ask", g.public(l.OpsPerIP, cfg.Ops))
+		handle("POST /api/ops/mcp", g.public(l.MCPPerIP, cfg.Ops))
+		handle("GET /api/ops/", g.public(l.PerIP, cfg.Ops))
+		handle("GET /api/public/stats", g.public(l.PerIP, cfg.Ops))
 		mux.Handle("GET /ops", http.RedirectHandler("/api/ops/", http.StatusFound))
 	}
 
 	// Evaluation hook.
-	mux.HandleFunc("POST /api/eval/setup", g.handleEvalSetup)
-	mux.HandleFunc("GET /api/eval/audit", g.handleEvalAudit)
+	handle("POST /api/eval/setup", http.HandlerFunc(g.handleEvalSetup))
+	handle("GET /api/eval/audit", http.HandlerFunc(g.handleEvalAudit))
 
 	g.registerAdmin(mux)
 	return g

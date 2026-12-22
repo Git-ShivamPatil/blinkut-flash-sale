@@ -55,9 +55,15 @@ func main() {
 		workers.Go(func() { gd.Run(ctx) })
 	}
 
+	public := &ops.Public{
+		Analyzer: analyzer, InventoryURL: gd.InventoryURL, Services: services, GameDay: gd, HTTP: httpClient,
+		MetricsTTL: 5 * time.Second, AuditTTL: 30 * time.Second,
+	}
+
 	mux := http.NewServeMux()
 	copilot.Routes(mux, services)
 	gd.Routes(mux, services)
+	public.Routes(mux, services)
 	if err := app.Serve(ctx, service, config.String("HTTP_ADDR", ":8080"), mux, nil); err != nil {
 		log.Error("http server failed", "error", err.Error())
 	}
