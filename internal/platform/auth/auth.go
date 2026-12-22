@@ -38,14 +38,16 @@ const (
 // ErrInvalidToken means the token is missing, malformed, expired or forged.
 var ErrInvalidToken = errors.New("invalid token")
 
-// newParser returns a strict parser: HS256 only, expiry required, 30 s of
-// clock leeway, plus the given issuer and audience checks.
+// newParser returns a strict parser: HS256 only, expiry required, issuer and
+// audience checked. It tolerates 60 s of clock skew and does not reject a
+// token whose issued-at time looks slightly in the future: replicas on
+// different hosts never have perfectly synced clocks, and rejecting valid
+// tokens because one host runs a little behind is a classic outage.
 func newParser(extra ...jwt.ParserOption) *jwt.Parser {
 	opts := []jwt.ParserOption{
 		jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}),
-		jwt.WithLeeway(30 * time.Second),
+		jwt.WithLeeway(60 * time.Second),
 		jwt.WithExpirationRequired(),
-		jwt.WithIssuedAt(),
 	}
 	return jwt.NewParser(append(opts, extra...)...)
 }
