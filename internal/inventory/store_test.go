@@ -441,3 +441,36 @@ func TestExpiryStormReturnsEveryUnitWithFewStockWrites(t *testing.T) {
 		t.Fatalf("%d stock writes for %d expiries of one product; want one per batch", writes, perProduct)
 	}
 }
+
+// The festival bulk seed: every (store, product) pair gets its stock and one
+// stock_seeded event with its own id, in one transaction; re-seeding starts
+// a new epoch for all of them.
+func TestBulkSeedSeedsEveryPairWithUniqueEvents(t *testing.T) {
+	svc := newTestService(t, Config{})
+	ctx := context.Background()
+	req := BulkSeedRequest{Stores: 50, UnitsPerStock: 5, Products: []ProductSpec{
+		{ID: "fest-01", Name: "Box 1", Price: 100, IsFlash: true}, {ID: "fest-02", Name: "Box 2", Price: 200},
+	}}
+	n, err := svc.Store().BulkSeed(ctx, req)
+	if err != nil || n != 100 {
+		t.Fatalf("seeded %d rows, err %v", n, err)
+	}
+	var events, distinct int
+	_ = svc.Store().pool.QueryRow(ctx, `SELECT count(*), count(DISTINCT event_id) FROM outbox WHERE event_type = 'inventory.stock_seeded'`).Scan(&events, &distinct)
+	if events != 100 || distinct != 100 {
+		t.Fatalf("%d events, %d distinct ids; want 100 and 100", events, distinct)
+	}
+	sum, err := svc.Store().Summary(ctx, "fest-")
+	if err != nil || sum.SKUs != 100 || sum.Total != 500 || sum.Available != 500 || sum.Oversold != 0 || sum.Mismatched != 0 {
+		t.Fatalf("summary %+v err %v", sum, err)
+	}
+	if _, _, err := svc.Reserve(ctx, ReserveInput{UserID: "u", StoreID: "store-007", ProductID: "fest-01", Qty: 2}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Store().BulkSeed(ctx, req); err != nil { // re-seed: new epoch everywhere
+		t.Fatal(err)
+	}
+	if a := mustAudit(t, svc, "store-007", "fest-01"); a.Epoch != 2 || a.Available != 5 || a.Reserved != 0 {
+		t.Fatalf("re-seed did not reset: %+v", a)
+	}
+}

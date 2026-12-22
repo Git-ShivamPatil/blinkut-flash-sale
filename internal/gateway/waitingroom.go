@@ -29,7 +29,9 @@ local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
 
 local h = redis.call('HMGET', KEYS[1], 'tail', 'serving', 'ts')
 local tail = tonumber(h[1]) or 0
-local serving = tonumber(h[2]) or 0
+-- A new room starts with a full burst of credit: its first visitors are
+-- admitted at once instead of being queued behind nobody.
+local serving = tonumber(h[2]) or burst
 local ts = tonumber(h[3]) or now
 serving = math.min(tail + burst, serving + math.max(0, now - ts) * rate / 1000)
 

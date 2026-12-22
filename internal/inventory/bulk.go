@@ -70,9 +70,9 @@ func (s *Store) BulkSeed(ctx context.Context, req BulkSeedRequest) (int64, error
 			    RETURNING store_id, product_id, epoch, version, total, available, reserved, sold
 			)
 			INSERT INTO outbox (event_id, topic, msg_key, event_type, envelope)
-			SELECT e.id, 'inventory.events.v1', s.store_id || ':' || s.product_id, 'inventory.stock_seeded',
+			SELECT s.id, 'inventory.events.v1', s.store_id || ':' || s.product_id, 'inventory.stock_seeded',
 			       jsonb_build_object(
-			           'event_id', e.id, 'event_type', 'inventory.stock_seeded', 'event_version', 1,
+			           'event_id', s.id, 'event_type', 'inventory.stock_seeded', 'event_version', 1,
 			           'occurred_at', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
 			           'producer', 'inventory-service',
 			           'aggregate_id', s.store_id || ':' || s.product_id, 'aggregate_version', s.version,
@@ -83,9 +83,10 @@ func (s *Store) BulkSeed(ctx context.Context, req BulkSeedRequest) (int64, error
 			               'voided_reservations', 0,
 			               'stock', jsonb_build_object('epoch', s.epoch, 'version', s.version, 'total', s.total,
 			                                           'available', s.available, 'reserved', s.reserved, 'sold', s.sold)))
-			  FROM seeded s
-			  JOIN products p ON p.product_id = s.product_id
-			  CROSS JOIN LATERAL (SELECT gen_random_uuid() AS id) e`,
+			  -- gen_random_uuid() in a subquery's select list runs once per row
+			  -- (a LATERAL without a reference to the row would run only once).
+			  FROM (SELECT gen_random_uuid() AS id, * FROM seeded) s
+			  JOIN products p ON p.product_id = s.product_id`,
 			req.Stores, ids, req.UnitsPerStock, reqctx.CorrelationID(ctx))
 		if err != nil {
 			return fmt.Errorf("stock: %w", err)

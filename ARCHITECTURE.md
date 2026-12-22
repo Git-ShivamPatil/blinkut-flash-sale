@@ -252,3 +252,39 @@ with `stale: true`. ETags let clients revalidate with 304.
 | Re-seeding while old reservations are open | Stock epochs |
 | Outbox rows committing out of id order | Same-product rows are serialized by the stock row lock; one relay per service |
 | Cache filled with data read just before an update | Generation-keyed cache entries |
+
+## 12. Failure modes
+
+Every row below is exercised by a script that breaks the dependency during live purchases
+and then checks the same invariants: nothing oversold and counters equal to their
+reservations, every order in a final state, units sold equal to confirmed orders, the
+catalog equal to inventory, one notification per confirmed order, and empty outboxes.
+Results: [docs/evidence/chaos-drills-local.md](docs/evidence/chaos-drills-local.md).
+
+| Failure | What the system does meanwhile | How it recovers | Script |
+| --- | --- | --- | --- |
+| Redpanda down | Purchases continue; events wait in the outboxes (about 600 during a 20 s outage); consumers retry the connection | Relays drain in batches that grow to 5,000; consumers resume from committed offsets; the read model converges | `chaos_drills.py broker` |
+| Redis frozen | Rate limits and the waiting room fail open (the concurrency limits still guard upstreams); every Redis call has a 50–300 ms deadline, so the catalog serves from memory or Postgres; the payment mock pauses | Payments are created on retry, atomically and idempotently by order id | `chaos_drills.py redis` |
+| Postgres down | Reserve and checkout answer 503 with Retry-After within milliseconds; the catalog serves cached pages; relays, sweepers and consumers retry | Connection pools reconnect; nothing committed is lost, nothing uncommitted half-applies | `chaos_drills.py postgres` |
+| Payment provider down | Orders are created; payment creation is retried every 2 s; the payment window bounds the wait | Payments created on retry; a timed-out order first asks the provider, then is compensated | `chaos_drills.py payments` |
+| Inventory down | The catalog is unaffected (it never calls inventory); reserve fails fast with 503 | Gateway resumes forwarding | `chaos_inventory_down.py` |
+| A consumer is killed mid-batch | Uncommitted records are redelivered to the restarted consumer | Idempotent handlers make the repeats no-ops | `chaos_kill_consumer.py` |
+| Webhooks lost, duplicated, late or out of order | Provider retries with backoff; inbox dedupe; compare-and-set transitions | Timeouts reconcile with the provider before cancelling; a success after cancel is refunded | `conformance.py --slow` |
+| A process crashes mid-checkout | The idempotency row (with the order id) was written first | Recovery loop resumes the key with the same order id | design, `checkout/loops.go` |
+| Clocks differ between hosts | Tokens accept 60 s of skew; rate-limit buckets use Redis's clock; webhooks allow ±300 s | Nothing to recover | `auth_test.go` |
+| A transaction hangs holding a lock | `statement_timeout` 15 s and `idle_in_transaction_session_timeout` 30 s on every service connection; reserve has a 2 s deadline | Postgres aborts it; the caller gets a retryable error | compose DSNs |
+
+## 13. Large data
+
+| Pressure | What happens | Why it holds |
+| --- | --- | --- |
+| Expiry storm (a whole sale's reservations share one TTL) | The sweeper expires 2,000 per transaction, grouped by product: one stock update per product per batch, rows locked in sorted order | 4,500 simultaneous expiries cost at most 3 writes per product (`TestExpiryStorm…`) |
+| Outbox backlog of millions of rows | Batches double from 500 up to 5,000 while full; the backlog gauge reads one index entry instead of `count(*)` per batch | Draining stays linear |
+| Tables that only grow | Retention per table (published outbox 24 h, processed events 7 d, idempotency keys 24 h, finished reservations 30 d, …) in 5,000-row transactions | Never a long lock or a giant delete (`TestRunOnce…`) |
+| A hot store page invalidated hundreds of times a second | Pages go stale instead of disappearing; one background refresh per page at most every 200 ms; concurrent misses share one load | Database reads per page stay bounded however fast the store changes (3× fewer in the smoke test) |
+| Large catalogs | Keyset pagination (`limit` up to 2,000, `cursor`) | Constant cost per page |
+| Re-seeding a product with many open reservations | The stock epoch makes old reservations harmless at once; marking them voided runs afterwards in batches | The seed stays fast |
+| Seeding the whole festival (10,000 stock rows) | One `INSERT ... SELECT` writes the stock and the 10,000 events; the relay and the projector move the burst in batches | One round trip instead of 10,000 |
+| Replaying a large topic | The projector writes only the newest snapshot per product per batch | Replay time grows with products, not events |
+| Oversized or hostile requests | Body limits (4–64 KiB), eval users capped at 20,000, keyset limits, rate limits | Bounded work per request |
+| Memory on a small server | Per-container caps, `GOMEMLIMIT` below them, Redis `volatile-lru`, sampled access logs | One service cannot starve the others |

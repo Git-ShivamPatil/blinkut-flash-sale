@@ -103,14 +103,19 @@ export function browse() {
 
 export function teardown(data) {
   // Let delayed webhooks, compensations and the read model settle.
+  const getJSON = (url) => {
+    const r = http.get(url, Object.assign({ timeout: '30s' }, admin));
+    return r.status === 200 && r.body ? r.json() : null;
+  };
   let inv = {};
   let cat = {};
   for (let i = 0; i < 60; i++) {
     sleep(2);
-    inv = http.get(`${BASE}/api/admin/audit-summary?product_prefix=fest-`, admin).json();
-    cat = http.get(`${BASE}/api/admin/catalog/summary?product_prefix=fest-`, admin).json();
-    if (inv.reserved === 0 && cat.sold === inv.sold && cat.available === inv.available) break;
+    inv = getJSON(`${BASE}/api/admin/audit-summary?product_prefix=fest-`) || inv;
+    cat = getJSON(`${BASE}/api/admin/catalog/summary?product_prefix=fest-`) || cat;
+    if (inv.skus && inv.reserved === 0 && cat.sold === inv.sold && cat.available === inv.available) break;
   }
+  if (!inv.skus) throw new Error('could not read the festival audit');
   oversell.add(inv.oversold_units + inv.broken_counters);
   mismatched.add(inv.mismatched_skus + (cat.sold === inv.sold && cat.available === inv.available ? 0 : 1));
   console.log(`festival audit: ${JSON.stringify(inv)}`);
