@@ -89,7 +89,7 @@ For demos, `X-Mock-Payment` on checkout asks the mock for an outcome: `succeed`,
 | What | Command | Covers |
 | --- | --- | --- |
 | Unit + integration (real Postgres) | `TEST_PG_ADMIN_URL=postgres://postgres:<pw>@localhost:5432/postgres go test -race ./...` | 20 rounds of 2,000 concurrent reserves on 100 units (no oversell, no undersell), TTL, holds, epochs, idempotency, webhook signatures, time parsing |
-| Conformance (black box, grader-style) | `python3 scripts/conformance.py --base $BASE --admin-token $ADMIN_TOKEN [--slow]` | 43 checks (47 with `--slow`): the contract, saga outcomes, a 300-user hammer, idempotency race, catalog freshness, replay; `--slow` adds timeout and late-success refund |
+| Conformance (black box, grader-style) | `python3 scripts/conformance.py --base $BASE --admin-token $ADMIN_TOKEN [--slow]` | 49 checks (53 with `--slow`): the contract, saga outcomes, a 300-user hammer, idempotency race, catalog freshness, replay; trust boundary (forged identity headers, internal paths) and 429 + Retry-After; `--slow` adds timeout and late-success refund |
 | Chaos (G1) | `python3 scripts/chaos_kill_consumer.py --base $BASE` | SIGKILLs the catalog projector and the notification worker during 300 purchases |
 | Chaos (M5) | `python3 scripts/chaos_inventory_down.py --base $BASE` | Stops inventory: catalog keeps answering from the read model; reserve fails fast with 503 + Retry-After; recovery |
 | Failure drills | `python3 scripts/chaos_drills.py --base $BASE all` | Kafka outage, Redis freeze, Postgres restart, payment provider outage during live purchases; 7 invariants checked after each, including "no event dead-lettered" |

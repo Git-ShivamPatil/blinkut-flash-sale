@@ -328,6 +328,36 @@ def test_slow(base, window):
     check("timed-out stock is back", a.get("available") == 2 and a.get("consistent"), str(a))
 
 
+def test_security(base):
+    print("\n== Trust boundary and shedding")
+    store, product, us = setup(base, stock=1, users=2)
+    a, b = us[0], us[1]
+    s, body, _ = call(base, "POST", "/api/cart/reserve", {"store_id": store, "product_id": product, "qty": 1},
+                      headers={"X-User-Id": a["id"]})
+    check("a forged X-User-Id without a token is 401", s == 401, f"{s} {body}")
+    s, r, _ = call(base, "POST", "/api/cart/reserve", {"store_id": store, "product_id": product, "qty": 1},
+                   token=a["token"], headers={"X-User-Id": b["id"], "X-Service-Token": "forged"})
+    check("a forged X-User-Id next to a real token is ignored",
+          s == 201 and r.get("user_id") == a["id"], f"{s} {r}")
+    s, _, _ = call(base, "GET", f"/internal/stock/{store}/{product}/audit")
+    check("internal endpoints are not reachable from outside", s == 404, str(s))
+    s, _, _ = call(base, "GET", "/metrics")
+    check("metrics are not reachable from outside", s == 404, str(s))
+
+    # One user firing faster than the per-user limit (burst 100, then 20/s)
+    # must be told to back off, and every 429 must say for how long.
+    def hit(_):
+        st, _, h = call(base, "POST", "/api/cart/reserve", {"store_id": store, "product_id": product, "qty": 1},
+                        token=b["token"])
+        return st, h.get("Retry-After")
+    with cf.ThreadPoolExecutor(max_workers=50) as ex:
+        res = list(ex.map(hit, range(250)))
+    shed = [ra for st, ra in res if st == 429]
+    check("a client over its rate limit gets 429", len(shed) > 0, f"statuses {sorted(set(st for st, _ in res))}")
+    check("every 429 carries Retry-After", all(ra and ra.isdigit() and int(ra) >= 1 for ra in shed),
+          f"{len(shed)} responses, Retry-After values {sorted(set(shed))[:5]}")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--base", default="http://localhost:8000")
@@ -345,6 +375,7 @@ def main():
     test_hammer(base)
     test_idempotency_race(base)
     test_catalog(base)
+    test_security(base)
     if args.admin_token:
         test_replay(base, args.admin_token)
     if args.slow:
