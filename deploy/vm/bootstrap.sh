@@ -4,6 +4,7 @@
 #
 #   sudo ./deploy/vm/bootstrap.sh                     # HTTPS on <public-ip>.sslip.io
 #   sudo PUBLIC_HOST=shop.example.com ./deploy/vm/bootstrap.sh
+#   sudo PUBLIC_HOST="shop.example.com, 203-0-113-10.sslip.io" ./deploy/vm/bootstrap.sh
 #
 # It is safe to run again: it keeps an existing .env (and its secrets).
 set -euo pipefail
@@ -47,7 +48,22 @@ SYSCTL
 sysctl --system >/dev/null
 
 echo "== Firewall: only SSH, HTTP and HTTPS"
-if command -v ufw >/dev/null 2>&1; then
+# Oracle Cloud's Ubuntu images ship iptables rules (/etc/iptables/rules.v4)
+# that reject every new connection except SSH, ahead of anything ufw adds.
+# Open 80 and 443 just before that REJECT rule, now and after a reboot. (The
+# cloud's own security list must allow them too; that is set in the console.)
+if [ -f /etc/iptables/rules.v4 ] && grep -q -- '-A INPUT -j REJECT' /etc/iptables/rules.v4; then
+  for port in 80 443; do
+    if ! iptables -C INPUT -p tcp -m state --state NEW -m tcp --dport "$port" -j ACCEPT 2>/dev/null; then
+      line=$(iptables -L INPUT --line-numbers -n | awk '$2 == "REJECT" {print $1; exit}')
+      iptables -I INPUT "${line:-1}" -p tcp -m state --state NEW -m tcp --dport "$port" -j ACCEPT
+    fi
+    rule="-A INPUT -p tcp -m state --state NEW -m tcp --dport $port -j ACCEPT"
+    # Persist by editing the saved rules (not "netfilter-persistent save",
+    # which would also freeze Docker's own chains into the file).
+    grep -qF -- "$rule" /etc/iptables/rules.v4 || sed -i "0,/^-A INPUT -j REJECT/s//${rule}\n&/" /etc/iptables/rules.v4
+  done
+elif command -v ufw >/dev/null 2>&1; then
   ufw allow 22/tcp >/dev/null; ufw allow 80/tcp >/dev/null; ufw allow 443/tcp >/dev/null
   ufw --force enable >/dev/null
 fi
@@ -69,11 +85,18 @@ if [ ! -f .env ]; then
   chmod 600 .env
   echo "wrote .env for https://${HOST}"
 fi
+# A host given later (for example a custom domain once its DNS record
+# exists) replaces the one in .env; several hosts may be comma-separated.
+if [ -n "${PUBLIC_HOST:-}" ] && ! grep -qxF "PUBLIC_HOST=${PUBLIC_HOST}" .env; then
+  sed -i -e "s|^PUBLIC_HOST=.*|PUBLIC_HOST=${PUBLIC_HOST}|" \
+         -e "s|^GRAFANA_ROOT_URL=.*|GRAFANA_ROOT_URL=https://${PUBLIC_HOST%%,*}/grafana/|" .env
+  echo "switched .env to https://${PUBLIC_HOST%%,*}"
+fi
 
 echo "== Build and start"
 docker compose up -d --build
 
-HOST=$(grep '^PUBLIC_HOST=' .env | cut -d= -f2)
+HOST=$(grep '^PUBLIC_HOST=' .env | cut -d= -f2 | cut -d, -f1 | tr -d ' ')
 echo "== Waiting for https://${HOST}/healthz"
 for i in $(seq 1 90); do
   if curl -fsS "https://${HOST}/healthz" >/dev/null 2>&1; then
