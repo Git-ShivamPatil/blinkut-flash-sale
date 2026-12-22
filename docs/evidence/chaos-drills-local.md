@@ -1,59 +1,59 @@
 # Failure drills
 
-Run 2026-12-22 10:03 IST against `http://localhost:8000`.
+Run 2026-12-22 10:28 IST against `http://localhost:8000`.
 
 ## Redpanda stopped for 20 s
 
-512 orders placed during the drill. Responses seen: `{'checkout 201': 512, 'reserve 201': 512}`.
-During the outage: `{'outbox backlog during outage': {'inventory': '299', 'checkout': '296'}, 'catalog status during outage': 200}`.
+515 orders placed during the drill. Responses seen: `{'checkout 201': 515, 'reserve 201': 515}`.
+During the outage: `{'outbox backlog during outage': {'inventory': '302', 'checkout': '302'}, 'catalog status during outage': 200}`.
 
 | Check | Result | Detail |
 | --- | --- | --- |
-| nothing oversold, counters match reservations | PASS | total=5000 sold=512 reserved=0 available=4488 |
-| every order reached a final state | PASS | by status {'CONFIRMED': '512'} |
-| confirmed orders = units sold in inventory | PASS | confirmed=512 sold=512 |
-| catalog read model equals inventory | PASS | catalog sold=512 available=4488 |
-| one notification per confirmed order | PASS | sent=512 duplicates=0 |
+| nothing oversold, counters match reservations | PASS | total=5000 sold=515 reserved=0 available=4485 |
+| every order reached a final state | PASS | by status {'CONFIRMED': '515'} |
+| confirmed orders = units sold in inventory | PASS | confirmed=515 sold=515 |
+| catalog read model equals inventory | PASS | catalog sold=515 available=4485 |
+| one notification per confirmed order | PASS | sent=515 duplicates=0 |
 | outboxes fully drained | PASS | unpublished {'inventory': 0, 'checkout': 0} |
 
 ## Redis frozen for 15 s
 
-464 orders placed during the drill. Responses seen: `{'checkout 201': 464, 'reserve 201': 464}`.
-During the outage: `{'outbox backlog during outage': {'inventory': '0', 'checkout': '0'}, 'catalog status during outage': 504}`.
+446 orders placed during the drill. Responses seen: `{'checkout 201': 446, 'reserve 201': 446}`.
+During the outage: `{'outbox backlog during outage': {'inventory': '1', 'checkout': '0'}, 'catalog status during outage': 200}`.
 
 | Check | Result | Detail |
 | --- | --- | --- |
-| nothing oversold, counters match reservations | PASS | total=5000 sold=464 reserved=0 available=4536 |
-| every order reached a final state | PASS | by status {'CONFIRMED': '464'} |
-| confirmed orders = units sold in inventory | PASS | confirmed=464 sold=464 |
-| catalog read model equals inventory | PASS | catalog sold=464 available=4536 |
-| one notification per confirmed order | PASS | sent=464 duplicates=0 |
+| nothing oversold, counters match reservations | PASS | total=5000 sold=446 reserved=0 available=4554 |
+| every order reached a final state | PASS | by status {'CONFIRMED': '446'} |
+| confirmed orders = units sold in inventory | PASS | confirmed=446 sold=446 |
+| catalog read model equals inventory | PASS | catalog sold=446 available=4554 |
+| one notification per confirmed order | PASS | sent=446 duplicates=0 |
 | outboxes fully drained | PASS | unpublished {'inventory': 0, 'checkout': 0} |
 
 ## Postgres restarted
 
-353 orders placed during the drill. Responses seen: `{'checkout 201': 353, 'reserve 201': 353, 'reserve 429': 1, 'reserve 503': 887}`.
+342 orders placed during the drill. Responses seen: `{'checkout 201': 342, 'reserve 201': 342, 'reserve 503': 843}`.
 During the outage: `{'outbox backlog during outage': {'inventory': '', 'checkout': ''}, 'catalog status during outage': 200}`.
 
 | Check | Result | Detail |
 | --- | --- | --- |
-| nothing oversold, counters match reservations | PASS | total=5000 sold=353 reserved=0 available=4647 |
-| every order reached a final state | PASS | by status {'CONFIRMED': '353'} |
-| confirmed orders = units sold in inventory | PASS | confirmed=353 sold=353 |
-| catalog read model equals inventory | PASS | catalog sold=353 available=4647 |
-| one notification per confirmed order | PASS | sent=353 duplicates=0 |
+| nothing oversold, counters match reservations | PASS | total=5000 sold=342 reserved=0 available=4658 |
+| every order reached a final state | PASS | by status {'CONFIRMED': '342'} |
+| confirmed orders = units sold in inventory | PASS | confirmed=342 sold=342 |
+| catalog read model equals inventory | PASS | catalog sold=342 available=4658 |
+| one notification per confirmed order | PASS | sent=342 duplicates=0 |
 | outboxes fully drained | PASS | unpublished {'inventory': 0, 'checkout': 0} |
 
 ## Payment provider stopped for 20 s
 
-509 orders placed during the drill. Responses seen: `{'checkout 201': 509, 'reserve 201': 509}`.
+511 orders placed during the drill. Responses seen: `{'checkout 201': 511, 'reserve 201': 511}`.
 During the outage: `{'outbox backlog during outage': {'inventory': '0', 'checkout': '0'}, 'catalog status during outage': 200}`.
 
 | Check | Result | Detail |
 | --- | --- | --- |
-| nothing oversold, counters match reservations | PASS | total=5000 sold=509 reserved=0 available=4491 |
-| every order reached a final state | PASS | by status {'CONFIRMED': '509'} |
-| confirmed orders = units sold in inventory | PASS | confirmed=509 sold=509 |
-| catalog read model equals inventory | PASS | catalog sold=509 available=4491 |
-| one notification per confirmed order | PASS | sent=509 duplicates=0 |
+| nothing oversold, counters match reservations | PASS | total=5000 sold=511 reserved=0 available=4489 |
+| every order reached a final state | PASS | by status {'CONFIRMED': '511'} |
+| confirmed orders = units sold in inventory | PASS | confirmed=511 sold=511 |
+| catalog read model equals inventory | PASS | catalog sold=511 available=4489 |
+| one notification per confirmed order | PASS | sent=511 duplicates=0 |
 | outboxes fully drained | PASS | unpublished {'inventory': 0, 'checkout': 0} |
