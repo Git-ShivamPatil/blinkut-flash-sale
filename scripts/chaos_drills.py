@@ -171,6 +171,7 @@ def drill(base, name, break_it, fix_it, outage_s, rate=15, stock=5000):
     dlq_before = dead_letters()
     traffic = Traffic(base, store, product, tokens, rate)
     t = threading.Thread(target=traffic.run)
+    traffic_at = time.time()
     t.start()
     time.sleep(5)
     observed = {}
@@ -183,13 +184,18 @@ def drill(base, name, break_it, fix_it, outage_s, rate=15, stock=5000):
     observed["catalog status during outage"] = s
     time.sleep(outage_s / 2)
     fix_it()
-    print(f"  fixed after {time.time() - started:.0f} s; traffic continues 10 s")
+    fixed = time.time()
+    print(f"  fixed after {fixed - started:.0f} s; traffic continues 10 s")
     time.sleep(10)
     traffic.stop.set()
     t.join()
+    stopped = time.time()
     print(f"  settling {len(traffic.orders)} orders…")
     checks = settle_and_check(base, store, product, traffic.orders, dlq_before)
-    return {"name": name, "orders": len(traffic.orders), "codes": traffic.codes, "observed": observed, "checks": checks}
+    # Unix times of each phase, so the run can be lined up with metrics later.
+    times = {"traffic_started": traffic_at, "broken": started, "fixed": fixed, "traffic_stopped": stopped, "settled": time.time()}
+    return {"name": name, "store": store, "orders": len(traffic.orders), "codes": traffic.codes, "observed": observed,
+            "checks": checks, "times": times}
 
 
 DRILLS = {
@@ -204,6 +210,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--base", default="http://localhost:8000")
     ap.add_argument("--report", help="also write a markdown report here")
+    ap.add_argument("--json", help="also write the results, with phase timestamps, as JSON here")
     ap.add_argument("drills", nargs="+", choices=[*DRILLS, "all"])
     args = ap.parse_args()
     names = list(DRILLS) if "all" in args.drills else args.drills
@@ -232,6 +239,11 @@ def main():
         with open(args.report, "w") as fh:
             fh.write("\n".join(lines))
         print(f"\nreport written to {args.report}")
+    if args.json:
+        with open(args.json, "w") as fh:
+            json.dump([{**r, "checks": [{"check": c, "passed": p, "detail": d} for c, p, d in r["checks"]]} for r in results],
+                      fh, indent=1, default=str)
+        print(f"results written to {args.json}")
     raise SystemExit(0 if ok else 1)
 
 

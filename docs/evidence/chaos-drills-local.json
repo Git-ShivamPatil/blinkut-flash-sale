@@ -1,0 +1,247 @@
+[
+ {
+  "name": "broker",
+  "store": "drill-broker-12a49",
+  "orders": 514,
+  "codes": {
+   "reserve 201": 514,
+   "checkout 201": 514
+  },
+  "observed": {
+   "outbox backlog during outage": {
+    "inventory": "298",
+    "checkout": "301"
+   },
+   "catalog status during outage": 200
+  },
+  "checks": [
+   {
+    "check": "nothing oversold, counters match reservations",
+    "passed": true,
+    "detail": "total=5000 sold=514 reserved=0 available=4486"
+   },
+   {
+    "check": "every order reached a final state",
+    "passed": true,
+    "detail": "by status {'CONFIRMED': '514'}"
+   },
+   {
+    "check": "confirmed orders = units sold in inventory",
+    "passed": true,
+    "detail": "confirmed=514 sold=514"
+   },
+   {
+    "check": "catalog read model equals inventory",
+    "passed": true,
+    "detail": "catalog sold=514 available=4486"
+   },
+   {
+    "check": "one notification per confirmed order",
+    "passed": true,
+    "detail": "sent=514 duplicates=0"
+   },
+   {
+    "check": "outboxes fully drained",
+    "passed": true,
+    "detail": "unpublished {'inventory': 0, 'checkout': 0}"
+   },
+   {
+    "check": "no event dead-lettered",
+    "passed": true,
+    "detail": "dead letters before=6 after=6"
+   }
+  ],
+  "times": {
+   "traffic_started": 1797922485.2477078,
+   "broken": 1797922490.24801,
+   "fixed": 1797922510.901839,
+   "traffic_stopped": 1797922520.95002,
+   "settled": 1797922527.238969
+  },
+  "title": "Redpanda stopped for 20 s"
+ },
+ {
+  "name": "redis",
+  "store": "drill-redis-fcaf1",
+  "orders": 444,
+  "codes": {
+   "reserve 201": 444,
+   "checkout 201": 444
+  },
+  "observed": {
+   "outbox backlog during outage": {
+    "inventory": "0",
+    "checkout": "0"
+   },
+   "catalog status during outage": 200
+  },
+  "checks": [
+   {
+    "check": "nothing oversold, counters match reservations",
+    "passed": true,
+    "detail": "total=5000 sold=444 reserved=0 available=4556"
+   },
+   {
+    "check": "every order reached a final state",
+    "passed": true,
+    "detail": "by status {'CONFIRMED': '444'}"
+   },
+   {
+    "check": "confirmed orders = units sold in inventory",
+    "passed": true,
+    "detail": "confirmed=444 sold=444"
+   },
+   {
+    "check": "catalog read model equals inventory",
+    "passed": true,
+    "detail": "catalog sold=444 available=4556"
+   },
+   {
+    "check": "one notification per confirmed order",
+    "passed": true,
+    "detail": "sent=444 duplicates=0"
+   },
+   {
+    "check": "outboxes fully drained",
+    "passed": true,
+    "detail": "unpublished {'inventory': 0, 'checkout': 0}"
+   },
+   {
+    "check": "no event dead-lettered",
+    "passed": true,
+    "detail": "dead letters before=6 after=6"
+   }
+  ],
+  "times": {
+   "traffic_started": 1797922527.4252338,
+   "broken": 1797922532.429854,
+   "fixed": 1797922548.055609,
+   "traffic_stopped": 1797922558.115593,
+   "settled": 1797922564.483051
+  },
+  "title": "Redis frozen for 15 s"
+ },
+ {
+  "name": "postgres",
+  "store": "drill-postgres-e2c91",
+  "orders": 342,
+  "codes": {
+   "reserve 201": 342,
+   "checkout 201": 342,
+   "reserve 503": 833
+  },
+  "observed": {
+   "outbox backlog during outage": {
+    "inventory": "",
+    "checkout": ""
+   },
+   "catalog status during outage": 200
+  },
+  "checks": [
+   {
+    "check": "nothing oversold, counters match reservations",
+    "passed": true,
+    "detail": "total=5000 sold=342 reserved=0 available=4658"
+   },
+   {
+    "check": "every order reached a final state",
+    "passed": true,
+    "detail": "by status {'CONFIRMED': '342'}"
+   },
+   {
+    "check": "confirmed orders = units sold in inventory",
+    "passed": true,
+    "detail": "confirmed=342 sold=342"
+   },
+   {
+    "check": "catalog read model equals inventory",
+    "passed": true,
+    "detail": "catalog sold=342 available=4658"
+   },
+   {
+    "check": "one notification per confirmed order",
+    "passed": true,
+    "detail": "sent=342 duplicates=0"
+   },
+   {
+    "check": "outboxes fully drained",
+    "passed": true,
+    "detail": "unpublished {'inventory': 0, 'checkout': 0}"
+   },
+   {
+    "check": "no event dead-lettered",
+    "passed": true,
+    "detail": "dead letters before=6 after=6"
+   }
+  ],
+  "times": {
+   "traffic_started": 1797922564.673727,
+   "broken": 1797922569.674463,
+   "fixed": 1797922578.231162,
+   "traffic_stopped": 1797922588.277469,
+   "settled": 1797922594.581109
+  },
+  "title": "Postgres restarted"
+ },
+ {
+  "name": "payments",
+  "store": "drill-payments-6078e",
+  "orders": 498,
+  "codes": {
+   "reserve 201": 498,
+   "checkout 201": 498
+  },
+  "observed": {
+   "outbox backlog during outage": {
+    "inventory": "0",
+    "checkout": "0"
+   },
+   "catalog status during outage": 200
+  },
+  "checks": [
+   {
+    "check": "nothing oversold, counters match reservations",
+    "passed": true,
+    "detail": "total=5000 sold=498 reserved=0 available=4502"
+   },
+   {
+    "check": "every order reached a final state",
+    "passed": true,
+    "detail": "by status {'CONFIRMED': '498'}"
+   },
+   {
+    "check": "confirmed orders = units sold in inventory",
+    "passed": true,
+    "detail": "confirmed=498 sold=498"
+   },
+   {
+    "check": "catalog read model equals inventory",
+    "passed": true,
+    "detail": "catalog sold=498 available=4502"
+   },
+   {
+    "check": "one notification per confirmed order",
+    "passed": true,
+    "detail": "sent=498 duplicates=0"
+   },
+   {
+    "check": "outboxes fully drained",
+    "passed": true,
+    "detail": "unpublished {'inventory': 0, 'checkout': 0}"
+   },
+   {
+    "check": "no event dead-lettered",
+    "passed": true,
+    "detail": "dead letters before=6 after=6"
+   }
+  ],
+  "times": {
+   "traffic_started": 1797922594.770381,
+   "broken": 1797922599.771397,
+   "fixed": 1797922620.505735,
+   "traffic_stopped": 1797922630.519574,
+   "settled": 1797922636.7913668
+  },
+  "title": "Payment provider stopped for 20 s"
+ }
+]

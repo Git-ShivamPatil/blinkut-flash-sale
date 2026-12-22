@@ -97,8 +97,7 @@ type Relay struct {
 	// Poll is the fallback interval when no NOTIFY arrives.
 	Poll time.Duration
 
-	batch       int
-	lastPending time.Time
+	batch int
 }
 
 // relayLockBase + a hash of the service name is the advisory lock that makes
@@ -152,6 +151,10 @@ func (r *Relay) leadAndPublish(ctx context.Context) error {
 		return nil
 	}
 	defer conn.Exec(context.Background(), `SELECT pg_advisory_unlock($1)`, lockID) //nolint:errcheck
+
+	backlogCtx, stopBacklog := context.WithCancel(ctx)
+	defer stopBacklog()
+	go r.trackBacklog(backlogCtx)
 
 	if _, err := conn.Exec(ctx, "LISTEN "+notifyChannel); err != nil {
 		return err
@@ -209,7 +212,6 @@ func (r *Relay) publishBatch(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	if len(batch) == 0 {
-		pending.WithLabelValues(r.Service).Set(0)
 		return 0, nil
 	}
 
@@ -248,22 +250,39 @@ func (r *Relay) publishBatch(ctx context.Context) (int, error) {
 		published.WithLabelValues(r.Service, x.eventType).Inc()
 		publishLag.WithLabelValues(r.Service).Observe(now.Sub(x.createdAt).Seconds())
 	}
-	r.updatePending(ctx, batch[len(batch)-1].id)
 	return len(batch), nil
 }
 
-// updatePending estimates the backlog as (newest id) - (last id published).
-// An exact count(*) over millions of unpublished rows after every batch
-// would make draining a backlog quadratic; the estimate reads one index
-// entry. It is refreshed at most once per second.
-func (r *Relay) updatePending(ctx context.Context, lastPublished int64) {
-	if time.Since(r.lastPending) < time.Second {
-		return
-	}
-	r.lastPending = time.Now()
-	var maxID int64
-	if err := r.Pool.QueryRow(ctx, `SELECT coalesce(max(id), 0) FROM outbox`).Scan(&maxID); err == nil {
-		pending.WithLabelValues(r.Service).Set(float64(max(0, maxID-lastPublished)))
+// trackBacklog refreshes the backlog gauge every second while this replica
+// leads. It runs beside the publishing loop, not inside it: when the broker
+// is unreachable, a produce call blocks for the whole outage, and a gauge
+// updated from the publish path would freeze at its last value during
+// exactly the outage it exists to show (a drill caught it reading 3 while
+// about 290 events were waiting).
+//
+// The backlog is estimated as (newest id) - (oldest unpublished id) + 1:
+// both ends are single index lookups (the primary key and the partial
+// outbox_unpublished index), where an exact count(*) over millions of
+// waiting rows every second would itself become load.
+func (r *Relay) trackBacklog(ctx context.Context) {
+	t := time.NewTicker(time.Second)
+	defer t.Stop()
+	for {
+		var newest, oldest int64
+		err := r.Pool.QueryRow(ctx, `SELECT coalesce(max(id), 0),
+			coalesce((SELECT min(id) FROM outbox WHERE published_at IS NULL), 0) FROM outbox`).Scan(&newest, &oldest)
+		if err == nil {
+			backlog := int64(0)
+			if oldest > 0 {
+				backlog = newest - oldest + 1
+			}
+			pending.WithLabelValues(r.Service).Set(float64(backlog))
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
 	}
 }
 
