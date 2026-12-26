@@ -1,0 +1,16 @@
+/* The landing page. */
+.hero { padding: 8px 0 6px; }
+.hero h1 { max-width: 820px; }
+.hero .tech { margin-top: 20px; }
+.hero-stat b { color: var(--ok); }
+.diagram { overflow-x: auto; margin: 18px 0 8px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); padding: 10px; }
+.diagram svg { min-width: 760px; }
+svg.flow .wl text { font: 500 11.5px var(--mono); fill: var(--muted); paint-order: stroke; stroke: var(--panel); stroke-width: 5px; stroke-linejoin: round; }
+ol.explain { padding-left: 22px; display: grid; gap: 10px; max-width: 860px; }
+ol.explain li { padding-left: 4px; }
+ol.explain .t { display: block; color: var(--muted); font-size: 14.5px; margin-top: 2px; }
+.grid.two { grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
+ul.tight { margin: 6px 0 0; padding-left: 18px; display: grid; gap: 6px; }
+section { scroll-margin-top: 70px; }
+h2 .badge { vertical-align: middle; margin-left: 6px; }
+.stat b.na { color: var(--muted); font-size: 18px; }

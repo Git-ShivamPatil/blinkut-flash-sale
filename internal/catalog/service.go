@@ -59,11 +59,12 @@ type Service struct {
 	brokers   string
 	producer  *kgo.Client
 
-	mu      sync.Mutex
-	cancel  context.CancelFunc
-	done    chan struct{}
-	replays int
-	parent  context.Context
+	mu         sync.Mutex
+	cancel     context.CancelFunc
+	done       chan struct{}
+	replays    int
+	replayedAt time.Time // start of the last replay
+	parent     context.Context
 }
 
 // NewService returns the catalog service.
@@ -89,6 +90,7 @@ func (s *Service) startLocked() {
 			Brokers: s.brokers, Group: ProjectorGroup, Topics: []string{events.TopicInventory},
 			Handler: s.projector.Handle, BatchHandler: s.projector.HandleBatch,
 			Transient: pg.Unavailable, Producer: s.producer,
+			ReplayUntil: s.replayedAt, // a rebuild's old events are not read-model lag
 		}
 		if err := c.Run(ctx); err != nil {
 			logx.L().Error("projector stopped", "error", err.Error())
@@ -133,6 +135,7 @@ func (s *Service) Replay(ctx context.Context) error {
 	}
 	s.cache.InvalidateAll(ctx)
 	s.replays++
+	s.replayedAt = time.Now()
 	s.startLocked()
 	logx.From(ctx).Info("catalog replay started from offset 0")
 	return nil

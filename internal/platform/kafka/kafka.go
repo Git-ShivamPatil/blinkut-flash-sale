@@ -91,6 +91,21 @@ type Consumer struct {
 	Transient func(error) bool
 	// Producer publishes dead letters. Required.
 	Producer *kgo.Client
+	// ReplayUntil marks a replay of history (a read model rebuilt from
+	// offset 0): events that occurred before it are old by design, so they
+	// are not counted as propagation delay. Events that are late because of
+	// a backlog (the broker or the consumer was down) still count. Zero
+	// means no replay.
+	ReplayUntil time.Time
+}
+
+// observeAge records how long an event took from occurring to being
+// handled, unless it is history being replayed.
+func (c *Consumer) observeAge(occurred time.Time) {
+	if occurred.IsZero() || !occurred.After(c.ReplayUntil) {
+		return
+	}
+	eventAge.WithLabelValues(c.Group).Observe(time.Since(occurred).Seconds())
 }
 
 // maxBackoff caps the wait between retries of one record.
@@ -161,8 +176,8 @@ func (c *Consumer) Run(ctx context.Context) error {
 				if err := c.BatchHandler(ctx, p.Records); err == nil {
 					consumed.WithLabelValues(c.Group, "batch", "ok").Add(float64(len(p.Records)))
 					handleDuration.WithLabelValues(c.Group).Observe(time.Since(start).Seconds())
-					if env, err := Decode(p.Records[len(p.Records)-1]); err == nil && !env.OccurredAt.IsZero() {
-						eventAge.WithLabelValues(c.Group).Observe(time.Since(env.OccurredAt).Seconds())
+					if env, err := Decode(p.Records[len(p.Records)-1]); err == nil {
+						c.observeAge(env.OccurredAt)
 					}
 					return
 				} else if ctx.Err() == nil {
@@ -207,9 +222,7 @@ func (c *Consumer) handle(ctx context.Context, rec *kgo.Record) {
 		err = c.Handler(rctx, env, rec)
 		if err == nil {
 			consumed.WithLabelValues(c.Group, env.EventType, "ok").Inc()
-			if !env.OccurredAt.IsZero() {
-				eventAge.WithLabelValues(c.Group).Observe(time.Since(env.OccurredAt).Seconds())
-			}
+			c.observeAge(env.OccurredAt)
 			return
 		}
 		if ctx.Err() != nil {

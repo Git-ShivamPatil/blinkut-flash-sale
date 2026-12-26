@@ -26,6 +26,7 @@
 
 (page) {
 	import page_headers
+	header Cache-Control "no-cache"
 	root * /srv/site
 	rewrite * /{args[0]}
 	file_server
