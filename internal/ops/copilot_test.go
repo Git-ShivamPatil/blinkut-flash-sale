@@ -3,6 +3,7 @@ package ops
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -122,5 +123,32 @@ func TestCopilotRulesFallback(t *testing.T) {
 	ans := c.Ask(context.Background(), "why did checkout errors spike at 20:03?")
 	if ans.Engine != "rules" || !strings.Contains(ans.Answer, "no rise in errors") {
 		t.Fatalf("unexpected: %+v", ans)
+	}
+}
+
+type failingExplainer struct{}
+
+func (failingExplainer) Engine() string { return "llm" }
+func (failingExplainer) Explain(context.Context, string, Snapshot) (Explanation, error) {
+	return Explanation{}, errors.New("model unavailable")
+}
+
+type cannedExplainer struct{ text string }
+
+func (cannedExplainer) Engine() string { return "runbook" }
+func (e cannedExplainer) Explain(context.Context, string, Snapshot) (Explanation, error) {
+	return Explanation{Text: e.text}, nil
+}
+
+// Engines are tried in order and the first answer wins; a new engine is
+// added by listing it, without touching Ask.
+func TestCopilotTriesEnginesInOrder(t *testing.T) {
+	prom, loki := fakeData(t)
+	ist, _ := time.LoadLocation("Asia/Kolkata")
+	c := &Copilot{Analyzer: &Analyzer{Prom: prom, Loki: loki, Loc: ist},
+		Explainers: []Explainer{failingExplainer{}, cannedExplainer{text: "restart the payment worker"}, rulesExplainer{}}}
+	ans := c.Ask(context.Background(), "why did checkout errors spike at 20:03?")
+	if ans.Engine != "runbook" || ans.Answer != "restart the payment worker" {
+		t.Fatalf("want the second engine's answer, got %+v", ans)
 	}
 }

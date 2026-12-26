@@ -315,3 +315,124 @@ func isUUID(s string) bool {
 	}
 	return true
 }
+
+// applyOutcome records a payment outcome in the webhook inbox and applies
+// decide's answer for the order, all in one transaction: the inbox row,
+// the order's compare-and-set and the outbox event commit together or not
+// at all. The order row is locked first, so two outcomes for one order
+// (a webhook and the timeout loop, say) are applied one after the other.
+// A delivery already in the inbox changes nothing.
+func (s *Store) applyOutcome(ctx context.Context, in paymentOutcome, decide func(Order) Decision) (outcomeResult, error) {
+	var res outcomeResult
+	err := pg.InTx(ctx, s.pool, func(tx pgx.Tx) error {
+		res = outcomeResult{}
+		fresh, err := recordPaymentEvent(ctx, tx, in.DedupeKey, in.OrderID, in.PaymentID, in.Outcome, in.Body)
+		if err != nil {
+			return err
+		}
+		o, err := lockOrder(ctx, tx, in.OrderID)
+		if err != nil {
+			return err
+		}
+		if !fresh {
+			res = outcomeResult{Order: o, Decision: Decision{Applied: AppliedDuplicate}, Duplicate: true}
+			return nil
+		}
+		d := decide(o)
+		switch {
+		case d.Status != "":
+			o, err = transition(ctx, tx, o.ID, o.Status, d.Status, d.PaymentStatus, d.CancelReason, in.PaymentID)
+		case d.PaymentStatus != "":
+			o, err = setPaymentStatus(ctx, tx, o.ID, d.PaymentStatus, in.PaymentID)
+		}
+		if err != nil {
+			return err
+		}
+		if d.Event != "" {
+			if err := emit(ctx, tx, d.Event, o, d.RefundReason); err != nil {
+				return err
+			}
+		}
+		res = outcomeResult{Order: o, Decision: d}
+		return setApplied(ctx, tx, in.DedupeKey, d.Applied)
+	})
+	return res, err
+}
+
+// cancelForTimeout cancels an order still waiting for its payment, and
+// writes order.cancelled so inventory returns the units. It reports false
+// when the order was already decided.
+func (s *Store) cancelForTimeout(ctx context.Context, orderID string) (bool, error) {
+	cancelled := false
+	err := pg.InTx(ctx, s.pool, func(tx pgx.Tx) error {
+		cancelled = false
+		o, err := transition(ctx, tx, orderID, StatusPendingPayment, StatusCancelled, PaymentFailed, CancelPaymentTimeout, "")
+		if errors.Is(err, ErrNotFound) {
+			return nil // already decided
+		}
+		if err != nil {
+			return err
+		}
+		cancelled = true
+		return emit(ctx, tx, events.OrderCancelled, o, "")
+	})
+	return cancelled, err
+}
+
+// markRefunded records that a late payment was refunded. It reports false
+// when there was nothing to mark (already refunded, or never succeeded).
+func (s *Store) markRefunded(ctx context.Context, orderID string) (bool, error) {
+	marked := false
+	err := pg.InTx(ctx, s.pool, func(tx pgx.Tx) error {
+		marked = false
+		cur, err := lockOrder(ctx, tx, orderID)
+		if err != nil || cur.PaymentStatus != PaymentSucceeded {
+			return err
+		}
+		_, err = setPaymentStatus(ctx, tx, orderID, PaymentRefunded, "")
+		marked = err == nil
+		return err
+	})
+	return marked, err
+}
+
+// webhookDeliveries lists an order's webhook inbox, oldest first.
+func (s *Store) webhookDeliveries(ctx context.Context, orderID string) ([]webhookDelivery, error) {
+	rows, err := s.pool.Query(ctx, `SELECT received_at, outcome, applied, dedupe_key
+		FROM payment_events WHERE order_id = $1 ORDER BY received_at`, orderID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []webhookDelivery
+	for rows.Next() {
+		var d webhookDelivery
+		if err := rows.Scan(&d.ReceivedAt, &d.Outcome, &d.Applied, &d.DedupeKey); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// orderEvents lists an order's events from the outbox (kept a day after
+// publishing), in the order they were written.
+func (s *Store) orderEvents(ctx context.Context, orderID string) ([]outboxRow, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT event_id::text, event_type, created_at, published_at,
+		       coalesce(envelope->'payload'->>'cancel_reason', ''), coalesce(envelope->'payload'->>'refund_reason', '')
+		  FROM outbox WHERE envelope->>'aggregate_id' = $1 ORDER BY id`, orderID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []outboxRow
+	for rows.Next() {
+		var r outboxRow
+		if err := rows.Scan(&r.eventID, &r.eventType, &r.createdAt, &r.publishedAt, &r.cancelReason, &r.refund); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}

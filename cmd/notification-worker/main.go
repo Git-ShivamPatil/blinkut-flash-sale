@@ -42,9 +42,13 @@ func main() {
 	}
 	defer producer.Close()
 
-	w := notification.NewWorker(pool)
+	// The demo delivers to the log; CHAOS_NOTIFY_FAIL_RATE wraps it in a
+	// sender that fails on purpose, for the dead-letter drills.
 	failRate := config.Float("CHAOS_NOTIFY_FAIL_RATE", 0)
-	w.FailRate = func() float64 { return failRate }
+	w := notification.NewWorker(pool, notification.FlakySender{
+		Next:     notification.LogSender{Channel: "push"},
+		FailRate: func() float64 { return failRate },
+	})
 
 	var workers app.Workers
 	workers.Go(func() {

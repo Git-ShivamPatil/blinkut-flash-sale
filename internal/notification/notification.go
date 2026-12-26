@@ -17,7 +17,6 @@ import (
 
 	"github.com/Git-ShivamPatil/blinkut-flash-sale/internal/platform/events"
 	"github.com/Git-ShivamPatil/blinkut-flash-sale/internal/platform/kafka"
-	"github.com/Git-ShivamPatil/blinkut-flash-sale/internal/platform/logx"
 	"github.com/Git-ShivamPatil/blinkut-flash-sale/internal/platform/reqctx"
 )
 
@@ -34,15 +33,16 @@ var sent = promauto.NewCounterVec(prometheus.CounterOpts{
 	Help: "Notifications by kind and result (sent, duplicate_skipped, failed).",
 }, []string{"kind", "result"})
 
-// Worker sends notifications.
+// Worker decides which notifications to send and records each one, so a
+// customer gets at most one message per order and kind. How a message is
+// delivered is the Sender's job.
 type Worker struct {
-	pool *pgxpool.Pool
-	// FailRate makes a share of sends fail, for chaos and DLQ demos.
-	FailRate func() float64
+	pool   *pgxpool.Pool
+	sender Sender
 }
 
-// NewWorker returns a worker.
-func NewWorker(pool *pgxpool.Pool) *Worker { return &Worker{pool: pool} }
+// NewWorker returns a worker that delivers through sender.
+func NewWorker(pool *pgxpool.Pool, sender Sender) *Worker { return &Worker{pool: pool, sender: sender} }
 
 type orderPayload struct {
 	OrderID      string `json:"order_id"`
@@ -96,12 +96,10 @@ func (w *Worker) Handle(ctx context.Context, env events.Envelope, _ *kgo.Record)
 }
 
 func (w *Worker) send(ctx context.Context, orderID, kind, userID, msg string) error {
-	if w.FailRate != nil && chaosFail(w.FailRate()) {
+	if err := w.sender.Send(ctx, Message{OrderID: orderID, Kind: kind, UserID: userID, Text: msg}); err != nil {
 		sent.WithLabelValues(kind, "failed").Inc()
-		return fmt.Errorf("notification provider unavailable (injected)")
+		return err
 	}
-	// The "provider" is a structured log line; a real one would be SMS or push.
-	logx.From(ctx).Info("notification sent", "channel", "push", "order_id", orderID, "kind", kind, "user_id", userID, "text", msg)
 	if _, err := w.pool.Exec(ctx, `UPDATE notifications SET status = 'SENT', sent_at = now() WHERE order_id = $1 AND kind = $2`,
 		orderID, kind); err != nil {
 		return err

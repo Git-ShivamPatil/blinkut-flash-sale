@@ -4,10 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/Git-ShivamPatil/blinkut-flash-sale/internal/platform/logx"
-	"github.com/Git-ShivamPatil/blinkut-flash-sale/internal/platform/pg"
 	"github.com/Git-ShivamPatil/blinkut-flash-sale/internal/platform/reqctx"
 )
 
@@ -129,15 +126,7 @@ func (s *Service) RunRefunds(ctx context.Context, interval time.Duration) {
 				providerErrors.WithLabelValues("refund").Inc()
 				continue
 			}
-			err = pg.InTx(octx, s.store.pool, func(tx pgx.Tx) error {
-				cur, err := lockOrder(octx, tx, o.ID)
-				if err != nil || cur.PaymentStatus != PaymentSucceeded {
-					return err
-				}
-				_, err = setPaymentStatus(octx, tx, o.ID, PaymentRefunded, "")
-				return err
-			})
-			if err == nil {
+			if marked, err := s.store.markRefunded(octx, o.ID); err == nil && marked {
 				sagaSteps.WithLabelValues("refunded").Inc()
 				logx.From(octx).Info("late payment refunded", "order_id", o.ID, "payment_id", o.PaymentID)
 			}

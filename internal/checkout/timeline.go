@@ -62,48 +62,21 @@ func (s *Service) Timeline(ctx context.Context, orderID, userID string) (Timelin
 	// Webhook deliveries (the inbox). Added before the order's events: a
 	// webhook and the transition it causes share one transaction timestamp,
 	// and the stable sort below keeps cause before effect.
-	wrows, err := s.store.pool.Query(ctx, `SELECT received_at, outcome, applied, dedupe_key
-		FROM payment_events WHERE order_id = $1 ORDER BY received_at`, o.ID)
+	deliveries, err := s.store.webhookDeliveries(ctx, o.ID)
 	if err != nil {
 		return t, err
 	}
-	for wrows.Next() {
-		var at time.Time
-		var outcome, applied, key string
-		if err := wrows.Scan(&at, &outcome, &applied, &key); err != nil {
-			wrows.Close()
-			return t, err
+	for _, d := range deliveries {
+		step, detail := "signed webhook received", fmt.Sprintf("payment %s → %s (HMAC verified, recorded in the inbox)", d.Outcome, d.Applied)
+		if strings.HasPrefix(d.DedupeKey, "reconcile:") {
+			step, detail = "payment status recovered", fmt.Sprintf("the webhook never came; asked the provider: %s → %s", d.Outcome, d.Applied)
 		}
-		step, detail := "signed webhook received", fmt.Sprintf("payment %s → %s (HMAC verified, recorded in the inbox)", outcome, applied)
-		if strings.HasPrefix(key, "reconcile:") {
-			step, detail = "payment status recovered", fmt.Sprintf("the webhook never came; asked the provider: %s → %s", outcome, applied)
-		}
-		add(at, "checkout", step, detail)
-	}
-	wrows.Close()
-	if err := wrows.Err(); err != nil {
-		return t, err
+		add(d.ReceivedAt, "checkout", step, detail)
 	}
 
 	// The order's events, from the outbox (kept a day after publishing).
-	rows, err := s.store.pool.Query(ctx, `
-		SELECT event_id::text, event_type, created_at, published_at,
-		       coalesce(envelope->'payload'->>'cancel_reason', ''), coalesce(envelope->'payload'->>'refund_reason', '')
-		  FROM outbox WHERE envelope->>'aggregate_id' = $1 ORDER BY id`, o.ID)
+	evs, err := s.store.orderEvents(ctx, o.ID)
 	if err != nil {
-		return t, err
-	}
-	var evs []outboxRow
-	for rows.Next() {
-		var r outboxRow
-		if err := rows.Scan(&r.eventID, &r.eventType, &r.createdAt, &r.publishedAt, &r.cancelReason, &r.refund); err != nil {
-			rows.Close()
-			return t, err
-		}
-		evs = append(evs, r)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
 		return t, err
 	}
 	var outcomeEvents []string

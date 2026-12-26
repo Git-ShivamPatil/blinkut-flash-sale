@@ -47,6 +47,56 @@ type Copilot struct {
 	Analyzer *Analyzer
 	Client   *anthropic.Client // nil: rules only
 	Model    string
+	// Explainers replaces the default engines (Claude when Client is set,
+	// then the rules). Optional.
+	Explainers []Explainer
+}
+
+// Explainer writes the answer for an incident snapshot. The copilot asks
+// its explainers in order and keeps the first answer; the rule-based one
+// always answers, so it goes last. Another engine (a second model, a
+// runbook search) is one more Explainer; Ask does not change.
+type Explainer interface {
+	Engine() string // "llm", "rules": reported with the answer and in metrics
+	Explain(ctx context.Context, question string, snap Snapshot) (Explanation, error)
+}
+
+// Explanation is one engine's answer.
+type Explanation struct {
+	Text     string
+	Evidence []Evidence
+	Model    string
+}
+
+// rulesExplainer is the deterministic analyzer: no model, never fails.
+type rulesExplainer struct{}
+
+func (rulesExplainer) Engine() string { return "rules" }
+
+func (rulesExplainer) Explain(_ context.Context, question string, snap Snapshot) (Explanation, error) {
+	return Explanation{Text: snap.Narrative(question)}, nil
+}
+
+// claudeExplainer lets Claude start from the snapshot and drill down with
+// the metrics, logs and snapshot tools.
+type claudeExplainer struct{ c *Copilot }
+
+func (claudeExplainer) Engine() string { return "llm" }
+
+func (e claudeExplainer) Explain(ctx context.Context, question string, snap Snapshot) (Explanation, error) {
+	text, ev, err := e.c.askClaude(ctx, question, snap)
+	return Explanation{Text: text, Evidence: ev, Model: e.c.Model}, err
+}
+
+func (c *Copilot) chain() []Explainer {
+	if len(c.Explainers) > 0 {
+		return c.Explainers
+	}
+	var out []Explainer
+	if c.Client != nil {
+		out = append(out, claudeExplainer{c})
+	}
+	return append(out, rulesExplainer{})
 }
 
 // NewCopilot returns a copilot. With an empty apiKey it answers with the
@@ -69,19 +119,19 @@ func (c *Copilot) Ask(ctx context.Context, question string) Answer {
 		Evidence: []Evidence{{Kind: "snapshot", Query: "incident_snapshot at " + snap.At.Format(time.RFC3339),
 			Summary: fmt.Sprintf("%d changed signals, %d error log groups, %d chaos markers", len(snap.Signals), len(snap.TopLogs), len(snap.Chaos))}}}
 
-	if c.Client != nil {
-		text, ev, err := c.askClaude(ctx, question, snap)
-		if err == nil && strings.TrimSpace(text) != "" {
-			ans.Answer, ans.Engine, ans.Model = text, "llm", c.Model
-			ans.Evidence = append(ans.Evidence, ev...)
-			answers.WithLabelValues("llm", "ok").Inc()
+	for _, e := range c.chain() {
+		ex, err := e.Explain(ctx, question, snap)
+		if err == nil && strings.TrimSpace(ex.Text) != "" {
+			ans.Answer, ans.Engine, ans.Model = ex.Text, e.Engine(), ex.Model
+			ans.Evidence = append(ans.Evidence, ex.Evidence...)
+			answers.WithLabelValues(e.Engine(), "ok").Inc()
 			return ans
 		}
-		answers.WithLabelValues("llm", "failed").Inc()
-		logx.From(ctx).Warn("copilot model call failed; using the rule-based analyzer", "error", fmt.Sprint(err))
+		answers.WithLabelValues(e.Engine(), "failed").Inc()
+		logx.From(ctx).Warn("copilot engine failed; trying the next one", "engine", e.Engine(), "error", fmt.Sprint(err))
 	}
+	// Only reachable with a custom chain that has no rule-based fallback.
 	ans.Answer, ans.Engine = snap.Narrative(question), "rules"
-	answers.WithLabelValues("rules", "ok").Inc()
 	return ans
 }
 

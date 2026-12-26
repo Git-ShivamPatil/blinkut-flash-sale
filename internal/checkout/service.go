@@ -10,13 +10,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 
-	"github.com/Git-ShivamPatil/blinkut-flash-sale/internal/platform/events"
 	"github.com/Git-ShivamPatil/blinkut-flash-sale/internal/platform/logx"
-	"github.com/Git-ShivamPatil/blinkut-flash-sale/internal/platform/pg"
 	"github.com/Git-ShivamPatil/blinkut-flash-sale/internal/platform/reqctx"
 	"github.com/Git-ShivamPatil/blinkut-flash-sale/internal/platform/webhook"
 )
@@ -48,16 +45,18 @@ type Config struct {
 	MockControls     bool // honour X-Mock-Payment (demo and test runs only)
 }
 
-// Service runs the checkout saga.
+// Service runs the checkout saga. It depends on interfaces (ports.go), not
+// on Postgres or HTTP: the production wiring passes Store, InventoryClient
+// and PaymentClient; the tests pass fakes.
 type Service struct {
-	store *Store
-	inv   *InventoryClient
-	pay   *PaymentClient
+	store OrderStore
+	inv   Inventory
+	pay   PaymentProvider
 	cfg   Config
 }
 
 // NewService returns a Service.
-func NewService(store *Store, inv *InventoryClient, pay *PaymentClient, cfg Config) *Service {
+func NewService(store OrderStore, inv Inventory, pay PaymentProvider, cfg Config) *Service {
 	if cfg.WebhookTolerance == 0 {
 		cfg.WebhookTolerance = webhook.DefaultTolerance
 	}
@@ -281,7 +280,7 @@ func (s *Service) HandleWebhook(ctx context.Context, body []byte, signature stri
 	}
 	if res.Duplicate {
 		webhookResults.WithLabelValues("duplicate").Inc()
-	} else if res.Applied == "ignored" {
+	} else if res.Applied == AppliedIgnored {
 		webhookResults.WithLabelValues("ignored").Inc()
 	} else {
 		webhookResults.WithLabelValues("applied").Inc()
@@ -307,93 +306,39 @@ func (s *Service) findOrder(ctx context.Context, ev webhookEvent) (Order, error)
 	return Order{}, ErrNotFound
 }
 
-// applyOutcome records a payment outcome and moves the order, all in one
-// transaction with the inbox row and the outbox event:
-//
-//	succeeded + PENDING_PAYMENT -> CONFIRMED (OrderConfirmed: inventory marks the units sold)
-//	failed    + PENDING_PAYMENT -> CANCELLED (OrderCancelled: inventory releases the units)
-//	succeeded + CANCELLED       -> refund owed (RefundRequested); the order stays cancelled
-//	anything else               -> recorded and ignored (out of order or repeated news)
+// applyOutcome records a payment outcome and moves the order (see decide
+// for the rules). The store applies the decision in one transaction with
+// the inbox row and the outbox event; this method adds the metrics and the
+// log line.
 func (s *Service) applyOutcome(ctx context.Context, orderID, dedupeKey, paymentID, outcome string, body []byte) (WebhookResult, error) {
-	var res WebhookResult
-	err := pg.InTx(ctx, s.store.pool, func(tx pgx.Tx) error {
-		res = WebhookResult{Received: true, OrderID: orderID}
-		fresh, err := recordPaymentEvent(ctx, tx, dedupeKey, orderID, paymentID, outcome, body)
-		if err != nil {
-			return err
-		}
-		o, err := lockOrder(ctx, tx, orderID)
-		if err != nil {
-			return err
-		}
-		if !fresh {
-			res.Duplicate, res.OrderStatus, res.Applied = true, o.Status, "duplicate"
-			return nil
-		}
-		applied := "ignored"
-		switch {
-		case outcome == OutcomeSucceeded && o.Status == StatusPendingPayment:
-			o, err = transition(ctx, tx, o.ID, StatusPendingPayment, StatusConfirmed, PaymentSucceeded, "", paymentID)
-			if err == nil {
-				err = emit(ctx, tx, events.OrderConfirmed, o, "")
-			}
-			applied = "confirmed"
-		case outcome == OutcomeFailed && o.Status == StatusPendingPayment:
-			o, err = transition(ctx, tx, o.ID, StatusPendingPayment, StatusCancelled, PaymentFailed, CancelPaymentFailed, paymentID)
-			if err == nil {
-				err = emit(ctx, tx, events.OrderCancelled, o, "")
-			}
-			applied = "cancelled"
-		case outcome == OutcomeSucceeded && o.Status == StatusCancelled && o.PaymentStatus != PaymentRefunded && o.PaymentStatus != PaymentSucceeded:
-			// The money arrived after we gave the stock back: refund it.
-			o, err = setPaymentStatus(ctx, tx, o.ID, PaymentSucceeded, paymentID)
-			if err == nil {
-				err = emit(ctx, tx, events.RefundRequested, o, "LATE_SUCCESS_AFTER_CANCEL")
-			}
-			applied = "refund_requested"
-		case outcome == OutcomeRefunded && o.Status == StatusCancelled && o.PaymentStatus == PaymentSucceeded:
-			o, err = setPaymentStatus(ctx, tx, o.ID, PaymentRefunded, paymentID)
-			applied = "refunded"
-		}
-		if err != nil {
-			return err
-		}
-		res.OrderStatus, res.Applied = o.Status, applied
-		return setApplied(ctx, tx, dedupeKey, applied)
-	})
-	if err == nil && !res.Duplicate {
-		switch res.Applied {
-		case "confirmed":
+	r, err := s.store.applyOutcome(ctx, paymentOutcome{
+		OrderID: orderID, DedupeKey: dedupeKey, PaymentID: paymentID, Outcome: outcome, Body: body,
+	}, decideFor(outcome))
+	if err != nil {
+		return WebhookResult{}, err
+	}
+	res := WebhookResult{Received: true, OrderID: orderID, Duplicate: r.Duplicate, OrderStatus: r.Order.Status, Applied: r.Decision.Applied}
+	if !r.Duplicate {
+		switch r.Decision.Applied {
+		case AppliedConfirmed:
 			sagaSteps.WithLabelValues("confirmed").Inc()
-		case "cancelled":
+		case AppliedCancelled:
 			sagaSteps.WithLabelValues("cancelled_payment_failed").Inc()
-		case "refund_requested":
+		case AppliedRefundRequested:
 			sagaSteps.WithLabelValues("refund_requested").Inc()
-		case "refunded":
+		case AppliedRefunded:
 			sagaSteps.WithLabelValues("refunded").Inc()
 		}
-		if res.Applied != "ignored" {
-			logx.From(ctx).Info("payment outcome applied", "order_id", orderID, "outcome", outcome, "applied", res.Applied)
+		if r.Decision.Applied != AppliedIgnored {
+			logx.From(ctx).Info("payment outcome applied", "order_id", orderID, "outcome", outcome, "applied", r.Decision.Applied)
 		}
 	}
-	return res, err
+	return res, nil
 }
 
 // cancelForTimeout cancels an order whose payment window passed.
 func (s *Service) cancelForTimeout(ctx context.Context, orderID string) (bool, error) {
-	cancelled := false
-	err := pg.InTx(ctx, s.store.pool, func(tx pgx.Tx) error {
-		cancelled = false
-		o, err := transition(ctx, tx, orderID, StatusPendingPayment, StatusCancelled, PaymentFailed, CancelPaymentTimeout, "")
-		if errors.Is(err, ErrNotFound) {
-			return nil // already decided
-		}
-		if err != nil {
-			return err
-		}
-		cancelled = true
-		return emit(ctx, tx, events.OrderCancelled, o, "")
-	})
+	cancelled, err := s.store.cancelForTimeout(ctx, orderID)
 	if cancelled {
 		sagaSteps.WithLabelValues("cancelled_payment_timeout").Inc()
 		logx.From(ctx).Info("order cancelled: payment window passed", "order_id", orderID)
