@@ -211,8 +211,20 @@ paths:
         Lists stores with at least `qty` units, closest first (great-circle distance from
         `lat`/`lng`), and reserves at the first one that still has stock. Each attempt is the
         same atomic conditional update as `POST /api/cart/reserve`.
+
+        With an `Idempotency-Key`, a retry of the whole call (after a dropped connection,
+        say) returns the first reservation, marked `Idempotent-Replayed: true`, instead of
+        holding stock at a second store.
       parameters:
         - $ref: "#/components/parameters/CorrelationId"
+        - name: Idempotency-Key
+          in: header
+          required: false
+          description: Optional. Retrying with the same key returns the same reservation.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 255
       requestBody:
         required: true
         content:
@@ -888,8 +900,13 @@ components:
       properties:
         error:
           type: string
-          description: Stable machine-readable code.
-          examples: [SOLD_OUT, INSUFFICIENT_STOCK, RATE_LIMITED, WAITING_ROOM, OVERLOADED, RESERVATION_EXPIRED]
+          description: |
+            Stable machine-readable code. Every error from every route uses this shape,
+            including routes that do not exist (`NOT_FOUND`) and wrong methods
+            (`METHOD_NOT_ALLOWED`, with an `Allow` header). When the edge cannot reach the
+            gateway it answers the same shape with `UNAVAILABLE`, `Retry-After: 5` and an
+            `error_id` that is also in the edge logs.
+          examples: [SOLD_OUT, INSUFFICIENT_STOCK, RATE_LIMITED, WAITING_ROOM, OVERLOADED, RESERVATION_EXPIRED, NOT_FOUND, METHOD_NOT_ALLOWED, UNAVAILABLE]
         message:
           type: string
         correlation_id:
@@ -902,6 +919,9 @@ components:
           type: string
         order_id:
           type: string
+        error_id:
+          type: string
+          description: Set on errors raised by the edge (Caddy); the same id is in its logs.
 
     StoreProducts:
       type: object
@@ -1099,6 +1119,24 @@ components:
           type: integer
           minimum: 0
           maximum: 20000
+        name:
+          type: string
+          description: Optional product name for demos; ignored when the product exists.
+        price:
+          type: integer
+          description: Optional price in minor units (paise) for demos; ignored when the product exists.
+        is_flash:
+          type: boolean
+          description: Optional; a flash product goes through the waiting room.
+        lat:
+          type: number
+          minimum: -90
+          maximum: 90
+          description: Optional store latitude (with `lng`), for nearest-store demos. Fills in a store that has no location; never moves one.
+        lng:
+          type: number
+          minimum: -180
+          maximum: 180
 
     EvalSetupResponse:
       type: object

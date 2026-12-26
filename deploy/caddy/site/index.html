@@ -164,10 +164,10 @@ RETURNING …;
     <h2 id="break-h">When parts break</h2>
     <p class="lede">Each dependency was knocked out on purpose while a sale was running. Shoppers kept buying, nothing was sold twice, and everything caught up on its own.</p>
     <div class="grid">
-      <div class="card"><b>Kafka (Redpanda) down 20 s</b><span>638 orders still placed. Events waited in the outboxes (about 290 each) and published when it came back. Catalog stayed up. 0 lost, 0 dead-lettered.</span></div>
-      <div class="card"><b>Redis frozen 15 s</b><span>574 orders placed. Per-user limits failed open on purpose (per-IP limits live in memory anyway), the waiting room let people through, and the concurrency limiter in front of inventory kept it safe.</span></div>
-      <div class="card"><b>Postgres restarted</b><span>474 orders placed around it; 827 requests during the restart got 503 with Retry-After and nothing half-done. Counters matched afterwards.</span></div>
-      <div class="card"><b>Bank down 20 s</b><span>634 orders waited and then confirmed. Lost webhooks are recovered by asking the provider; late approvals after a timeout are refunded.</span></div>
+      <div class="card"><b>Kafka (Redpanda) down 20 s</b><span>660 orders still placed. Events waited in the outboxes (about 300 each) and published when it came back. Catalog stayed up. 0 lost, 0 dead-lettered.</span></div>
+      <div class="card"><b>Redis frozen 15 s</b><span>588 orders placed. Per-user limits failed open on purpose (per-IP limits live in memory anyway), the waiting room let people through, and the concurrency limiter in front of inventory kept it safe.</span></div>
+      <div class="card"><b>Postgres restarted</b><span>485 orders placed around it; 834 requests during the restart got 503 with Retry-After and nothing half-done. Counters matched afterwards.</span></div>
+      <div class="card"><b>Bank down 20 s</b><span>637 orders waited and then confirmed. Lost webhooks are recovered by asking the provider; late approvals after a timeout are refunded.</span></div>
     </div>
     <p class="small muted">Every evening at 20:00 IST a game day runs a small flash sale on its own store and slows inventory at 20:03. <a href="/ops">Ask the copilot</a> what happened. Full drill evidence is in the repository (<code>docs/evidence</code>).</p>
   </section>

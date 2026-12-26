@@ -4,9 +4,11 @@ A festival-spike backend for 500 dark stores: **zero-oversell inventory**, a **c
 with signed payment webhooks, a **CQRS catalog** fed by events, and **spike protection**, with
 correlated logs, RED metrics and an **AI ops copilot**.
 
-- **Live link:** https://levels-magazines-marilyn-restoration.trycloudflare.com (landing page, API reference at `/docs`, dashboard at `/grafana/`,
-  copilot at `/ops`). It runs the full Compose stack on the author's machine behind a Cloudflare
-  tunnel (free hosting without a card was not available); see "Deploy" for the server path.
+- **Live link:** https://levels-magazines-marilyn-restoration.trycloudflare.com: landing page with
+  live numbers, a **shopper storefront at `/shop`** that walks a real purchase and every edge case,
+  the API reference at `/docs`, the dashboard at `/grafana/` and the copilot at `/ops`. It runs the
+  full Compose stack on the author's machine behind a Cloudflare tunnel (free hosting without a
+  card was not available); see "Deploy" for the server path.
 - **Design:** [ARCHITECTURE.md](ARCHITECTURE.md) · **API:** [docs/api/openapi.yaml](docs/api/openapi.yaml) ·
   **Events:** [docs/events/asyncapi.yaml](docs/events/asyncapi.yaml)
 
@@ -19,7 +21,7 @@ correlated logs, RED metrics and an **AI ops copilot**.
 | M3 | Saga with delayed, signed, failing webhooks; compensation; idempotent everywhere | Done | `internal/checkout`, `internal/paymentmock` |
 | M4 | Outbox, idempotent consumers, per-product ordering, read model within seconds, replay | Done | `internal/platform/outbox`, `internal/catalog` |
 | M5 | Rate limits, waiting room, backpressure, cache invalidation, catalog up when inventory is slow | Done | `internal/gateway`, `internal/catalog` |
-| M6 | k6 load test with RPS, p95, error rate and oversell count | Done (live numbers pending deploy) | `loadtest/` |
+| M6 | k6 load test with RPS, p95, error rate and oversell count | Done; run through the live link (see Evidence) | `loadtest/` |
 | M7 | Correlated JSON logs, RED metrics, dashboard, AI ops copilot and MCP server | Done | `internal/ops`, `deploy/grafana` |
 | G1 | Chaos test: kill consumers mid-flow, show recovery | Done | `scripts/chaos_kill_consumer.py` |
 | G2 | Dead-letter queue with a replay tool | Done | `internal/platform/kafka`, `cmd/dlq-replay` |
@@ -92,7 +94,7 @@ For demos, `X-Mock-Payment` on checkout asks the mock for an outcome: `succeed`,
 | What | Command | Covers |
 | --- | --- | --- |
 | Unit + integration (real Postgres) | `TEST_PG_ADMIN_URL=postgres://postgres:<pw>@localhost:5432/postgres go test -race ./...` | 20 rounds of 2,000 concurrent reserves on 100 units (no oversell, no undersell), TTL, holds, epochs, idempotency, webhook signatures, time parsing |
-| Conformance (black box, grader-style) | `python3 scripts/conformance.py --base $BASE --admin-token $ADMIN_TOKEN [--slow]` | 56 checks (60 with `--slow`): the contract, saga outcomes, a 300-user hammer, idempotency race, catalog freshness, replay; trust boundary (forged identity headers, internal paths) and 429 + Retry-After; the order timeline, public stats and CORS; `--slow` adds timeout and late-success refund |
+| Conformance (black box, grader-style) | `python3 scripts/conformance.py --base $BASE --admin-token $ADMIN_TOKEN [--slow]` | 67 checks (71 with `--slow`): the contract, saga outcomes, a 300-user hammer, idempotency race, catalog freshness, replay; trust boundary (forged identity headers, internal paths) and 429 + Retry-After; the order timeline, public stats and CORS; failure answers (a page for browsers, JSON for programs, 404/405 shapes, idempotent nearest-store reserve); `--slow` adds timeout and late-success refund |
 | Chaos (G1) | `python3 scripts/chaos_kill_consumer.py --base $BASE` | SIGKILLs the catalog projector and the notification worker during 300 purchases |
 | Chaos (M5) | `python3 scripts/chaos_inventory_down.py --base $BASE` | Stops inventory: catalog keeps answering from the read model; reserve fails fast with 503 + Retry-After; recovery |
 | Failure drills | `python3 scripts/chaos_drills.py --base $BASE all` | Kafka outage, Redis freeze, Postgres restart, payment provider outage during live purchases; 7 invariants checked after each, including "no event dead-lettered" |
@@ -113,7 +115,9 @@ suites on every push (`.github/workflows/ci.yml`).
   p95 was 1.2 s, almost all of it the tunnel round trip; server-side p95 at the gateway over the
   same run was reserve 4.3 ms, checkout 9.5 ms, catalog 1.0 ms (Prometheus). The script's latency
   thresholds are set for a direct connection, so this run reports them as crossed.
-- Conformance through the live link: 56/56.
+- Conformance through the live link: 67/67 (26 Dec, after the failure-page and SOLID changes).
+- Failure drills after the checkout refactor: 28/28 (Kafka, Redis, Postgres and the payment
+  provider each knocked out during live purchases).
 
 Failure modes and large-data handling are explained in ARCHITECTURE.md sections 12 and 13.
 
@@ -136,6 +140,7 @@ internal/platform/   shared: auth, config, logs, HTTP, Postgres, outbox, Kafka c
 internal/<service>/  inventory, checkout, catalog, gateway, paymentmock, notification, ops
 docs/                OpenAPI and AsyncAPI
 deploy/              Caddy, Postgres init, Redpanda topics, Prometheus, Loki, Alloy, Grafana, VM bootstrap
+deploy/caddy/site/   the pages the edge serves: landing, shop, copilot, error page, shared JS and CSS
 loadtest/            k6 script
 scripts/             conformance and chaos suites, dashboard generator
 ```
@@ -160,3 +165,8 @@ hand or by tests, and what was decided without AI.
 | 22 Dec | Claude Code | Failure drills and the fixes they forced (Redis deadlines, atomic payment creation, waiting-room cold start, unique bulk event ids) | Each bug reproduced first, then fixed and re-run: drills 24/24 checks, festival audit 0 oversold |
 | 22 Dec | Claude Code | Endpoints for the portfolio project page: CORS for its origins, a cached public stats summary with a live stock audit, the order timeline across services | Conformance: timeline steps in order and owner-only, stats audit 0 oversold, CORS allowed and refused (56/56); unit tests for CORS |
 | 22 Dec | Claude Code | Consumer robustness: 10 s group session timeout; database outages retried instead of dead-lettered | Measured before and after: crashed-consumer recovery 39.1 s → 4.6 s; a 20 s Postgres outage dead-lettered 4 events → 0; drills 28/28 with a new no-dead-letter check |
+| 26 Dec | Claude Code | Serving the live link from the Mac through a Cloudflare tunnel; conformance's header lookup made case-insensitive (Cloudflare lower-cases header names) | Conformance and the k6 smoke run through the public link; README numbers from those runs |
+| 26 Dec | Claude Code | A page for every failure (Caddy `handle_errors`: a page for browsers, the JSON shape for programs, 5 s ride-through of restarts) and JSON 404/405 for unknown routes in every service | 11 new conformance checks; the "it's us" page tested by breaking the upstream in a second Caddy and watching it recover on its own |
+| 26 Dec | Claude Code | Shopper storefront at `/shop` and the landing page (plain words first, then technical; diagrams) | Clicked through in a browser on the live link: purchase, decline, double-click (one order), sold out → nearest store, 30-shopper race (0 oversold), broken session, phone width |
+| 26 Dec | Claude Code | Bugs the UI work exposed: reserve-nearest was not idempotent (a retry could hold stock at a second store); the catalog-lag p95 counted a rebuild's old events as lag (60 s shown, ~20 ms real) | Each reproduced first; new tests (`TestReserveNearestRetryWithSameKeyHoldsOnce`, `TestEventAgeIgnoresReplayedHistory`) and a conformance check |
+| 26 Dec | Claude Code | SOLID refactor: checkout's rules as a pure function, the saga on three interfaces with the SQL in the store; pluggable notification senders and copilot engines | 14 fake-based saga tests and 2 Postgres tests running the same steps on the real store; drills 28/28 and conformance 67/67 afterwards |

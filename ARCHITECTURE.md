@@ -289,3 +289,40 @@ Results: [docs/evidence/chaos-drills-local.md](docs/evidence/chaos-drills-local.
 | Replaying a large topic | The projector writes only the newest snapshot per product per batch | Replay time grows with products, not events |
 | Oversized or hostile requests | Body limits (4–64 KiB), eval users capped at 20,000, keyset limits, rate limits | Bounded work per request |
 | Memory on a small server | Per-container caps, `GOMEMLIMIT` below them, Redis `volatile-lru`, sampled access logs | One service cannot starve the others |
+
+## 14. Design principles (SOLID, applied where they pay)
+
+Interfaces exist where there are two real implementations, or where a test needs a fake to
+check a rule quickly. Elsewhere the code uses concrete types: inventory's conditional
+`UPDATE` *is* its business rule, so it is tested against real Postgres rather than hidden
+behind an interface a mock would make meaningless.
+
+| Principle | Where it shows | Why it matters here |
+| --- | --- | --- |
+| **Single responsibility** | Checkout is split by reason to change: `decide.go` holds the saga's rules (a pure function), `store.go` the SQL and transactions, `service.go` the orchestration (idempotency, calls, metrics), `http.go` the HTTP shape, `clients.go` the remote calls. The notification `Worker` decides what to send and guarantees at-most-once; a `Sender` only delivers. The edge serves pages and failure pages; the gateway authenticates and limits; services own the business. In the pages, `api.js` moves bytes, `failures.js` holds the words, `ui.js` renders, `shop.js` runs the flow. | A change to the SQL cannot change a rule by accident, and a rule change is a one-line diff with its own test. |
+| **Open/closed** | A new payment provider is a new `PaymentProvider` (`checkout/ports.go`); a new channel is a new `Sender`, and chaos is added by wrapping one (`FlakySender`, a decorator) without touching the worker (`notification/sender.go`); a new copilot engine is a new `Explainer` (`ops/copilot.go`); gateway protections compose per route (`public`, `customer`, `gate`); the Kafka consumer takes its behaviour as strategies (`Handler`, `BatchHandler`, `Transient`, `ReplayUntil`). | Extending is adding a type and one line of wiring; the tested code stays as it is. |
+| **Liskov substitution** | The in-memory store the saga tests use and the Postgres store run the same steps with the same results (`checkout/saga_test.go` against `checkout/store_test.go`). Every `Sender` keeps one contract: nil means on its way, an error means try again (`TestSendersShareOneContract`). The rule-based `Explainer` never fails, so it can always end the chain. | A fake that behaved differently would make the fast tests lie; this keeps them honest. |
+| **Interface segregation** | Checkout's persistence is four role interfaces (`idempotencyKeys`, `orders`, `orderScans`, `timelineSource`) composed into `OrderStore`; `Inventory` has two methods and `PaymentProvider` four. Each is declared by the code that uses it, in the consumer's package. | A test or a new implementation needs only what its caller calls. |
+| **Dependency inversion** | `checkout.NewService(store OrderStore, inv Inventory, pay PaymentProvider, cfg)`, `notification.NewWorker(pool, sender)`, `ops.Copilot{Explainers: …}`. The concrete pieces are chosen once, in each `cmd/<service>/main.go`. | The saga's rules run in milliseconds without a database or network (14 tests), while two Postgres tests prove the real store behaves the same. |
+
+## 15. What a person sees when something fails
+
+A failure is answered twice over: a page for a person, and the API's JSON shape for a program.
+The status code is kept either way, so monitors and graders see the truth.
+
+| Layer | Failure | A person sees | A program gets |
+| --- | --- | --- | --- |
+| Edge (Caddy) | A page that does not exist | A 404 page with links home, to the shop and to the API | `404 {"error":"NOT_FOUND"}` |
+| Edge | Gateway or Grafana restarting | Usually nothing: a refused connection is retried for up to 5 s (`lb_try_duration`), safe even for a POST because it never reached the upstream. Past that, "It's us, not you", with the broken hop highlighted, retrying by itself | `503 {"error":"UNAVAILABLE","error_id":…}` with `Retry-After: 5` |
+| Gateway / services | A route or method that does not exist | (API only) | `404 NOT_FOUND` or `405 METHOD_NOT_ALLOWED` with `Allow` (`httpx.JSONFallback`) |
+| Shop page | Every API error code | Its own message from the failure catalog (`assets/js/failures.js`): plain words, what happens next, then the technical detail | The JSON it came from |
+| Shop page | No connection, or no answer in 10 s | "You're offline" (waits for the `online` event) or "taking too long", then a retry with the same idempotency key | — |
+| Beyond us | The machine or the tunnel is down | Cloudflare's own error page (a free quick tunnel cannot customise it); the portfolio page falls back to recorded data | Cloudflare's 5xx |
+
+Retries are designed not to become the next outage. Pages honour `Retry-After`, back off
+exponentially (error page: 5 s doubling to 60 s; shop: 1 s doubling to 30 s), add ±20–25%
+jitter so thousands of open tabs do not retry in step when the system comes back, pause while
+the tab is hidden, and give up after a bounded number of tries. Every write carries an
+idempotency key made once per intent and reused on each retry, so a retry can never buy
+twice. Countdowns use the server's clock (from the `Date` header), so a phone with a wrong
+clock still shows the right time left on its hold.
