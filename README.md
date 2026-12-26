@@ -109,12 +109,13 @@ suites on every push (`.github/workflows/ci.yml`).
 
 - Failure drills: [docs/evidence/chaos-drills-local.md](docs/evidence/chaos-drills-local.md)
 - Festival-scale run: [docs/evidence/festival-local.md](docs/evidence/festival-local.md)
-- Load test through the live link (k6 smoke profile, 26 Dec, k6 on the same machine, so every
-  request crossed Cloudflare and back): 12,695 requests at 143/s, **0 errors, oversell 0**,
-  1,761 reservations and 1,735 checkouts, 148 requests shed with 429 + Retry-After. Client-side
-  p95 was 1.2 s, almost all of it the tunnel round trip; server-side p95 at the gateway over the
-  same run was reserve 4.3 ms, checkout 9.5 ms, catalog 1.0 ms (Prometheus). The script's latency
-  thresholds are set for a direct connection, so this run reports them as crossed.
+- Load test through the live link (k6 smoke profile, 26 Dec 23:05 IST, after the SOLID refactor;
+  k6 on the same machine, so every request crossed Cloudflare and back): 12,940 requests at 145/s,
+  **0 errors, oversell 0**, 1,775 reservations and 1,775 checkouts. Client-side p95 was 193 ms,
+  almost all of it the tunnel round trip; server-side p95 at the gateway over the same run was
+  reserve 2.5 ms, checkout 8.0 ms, catalog 1.0 ms (Prometheus). Only the browse threshold
+  (p95 < 150 ms, set for a direct connection) was crossed. An earlier run the same evening
+  (12,695 requests, 0 errors, oversell 0) saw a 1.2 s client p95 from a slower tunnel route.
 - Conformance through the live link: 67/67 (26 Dec, after the failure-page and SOLID changes).
 - Failure drills after the checkout refactor: 28/28 (Kafka, Redis, Postgres and the payment
   provider each knocked out during live purchases).
