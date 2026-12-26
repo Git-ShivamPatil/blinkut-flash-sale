@@ -39,10 +39,10 @@ def call(base, method, path, body=None, token=None, headers=None, raw=None):
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:
             text = resp.read().decode()
-            return resp.status, parse(text), dict(resp.headers)
+            return resp.status, parse(text), resp.headers  # case-insensitive: proxies such as Cloudflare lower-case header names
     except urllib.error.HTTPError as e:
         text = e.read().decode()
-        return e.code, parse(text), dict(e.headers)
+        return e.code, parse(text), e.headers
 
 
 def parse(text):

@@ -4,8 +4,9 @@ A festival-spike backend for 500 dark stores: **zero-oversell inventory**, a **c
 with signed payment webhooks, a **CQRS catalog** fed by events, and **spike protection**, with
 correlated logs, RED metrics and an **AI ops copilot**.
 
-- **Live link:** _not deployed yet_ (landing page, API reference, dashboard and copilot are all
-  served from it)
+- **Live link:** https://levels-magazines-marilyn-restoration.trycloudflare.com (landing page, API reference at `/docs`, dashboard at `/grafana/`,
+  copilot at `/ops`). It runs the full Compose stack on the author's machine behind a Cloudflare
+  tunnel (free hosting without a card was not available); see "Deploy" for the server path.
 - **Design:** [ARCHITECTURE.md](ARCHITECTURE.md) · **API:** [docs/api/openapi.yaml](docs/api/openapi.yaml) ·
   **Events:** [docs/events/asyncapi.yaml](docs/events/asyncapi.yaml)
 
@@ -106,7 +107,13 @@ suites on every push (`.github/workflows/ci.yml`).
 
 - Failure drills: [docs/evidence/chaos-drills-local.md](docs/evidence/chaos-drills-local.md)
 - Festival-scale run: [docs/evidence/festival-local.md](docs/evidence/festival-local.md)
-- Live-server load test: _filled in from the deployment_
+- Load test through the live link (k6 smoke profile, 26 Dec, k6 on the same machine, so every
+  request crossed Cloudflare and back): 12,695 requests at 143/s, **0 errors, oversell 0**,
+  1,761 reservations and 1,735 checkouts, 148 requests shed with 429 + Retry-After. Client-side
+  p95 was 1.2 s, almost all of it the tunnel round trip; server-side p95 at the gateway over the
+  same run was reserve 4.3 ms, checkout 9.5 ms, catalog 1.0 ms (Prometheus). The script's latency
+  thresholds are set for a direct connection, so this run reports them as crossed.
+- Conformance through the live link: 56/56.
 
 Failure modes and large-data handling are explained in ARCHITECTURE.md sections 12 and 13.
 
