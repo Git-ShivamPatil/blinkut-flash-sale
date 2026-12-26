@@ -34,7 +34,7 @@ func newTestService(t *testing.T, cfg Config) *Service {
 
 func mustSeed(t *testing.T, svc *Service, store, product string, units int64) Snapshot {
 	t.Helper()
-	snap, err := svc.Seed(context.Background(), store, product, units, ProductInfo{Price: 4900})
+	snap, err := svc.Seed(context.Background(), store, product, units, ProductInfo{Price: 4900}, nil)
 	if err != nil {
 		t.Fatalf("seed: %v", err)
 	}
@@ -359,21 +359,90 @@ func TestReserveNearestPicksClosestStoreWithStock(t *testing.T) {
 	if err := svc.Store().pool.QueryRow(ctx, `SELECT lat, lng FROM stores WHERE store_id = 'store-002'`).Scan(&lat, &lng); err != nil {
 		t.Fatal(err)
 	}
-	first, err := svc.ReserveNearest(ctx, "u1", "sweets", 1, lat, lng)
+	first, err := svc.ReserveNearest(ctx, "u1", "sweets", 1, lat, lng, "")
 	if err != nil || first.StoreID != "store-002" || first.DistanceKm != 0 {
 		t.Fatalf("want store-002 at 0 km, got %+v %v", first, err)
 	}
 	// store-002 is now sold out: the next request goes to the next closest.
-	second, err := svc.ReserveNearest(ctx, "u2", "sweets", 1, lat, lng)
+	second, err := svc.ReserveNearest(ctx, "u2", "sweets", 1, lat, lng, "")
 	if err != nil || second.StoreID == "store-002" || second.DistanceKm <= 0 {
 		t.Fatalf("want another store, got %+v %v", second, err)
 	}
-	third, err := svc.ReserveNearest(ctx, "u3", "sweets", 1, lat, lng)
+	third, err := svc.ReserveNearest(ctx, "u3", "sweets", 1, lat, lng, "")
 	if err != nil || third.StoreID == first.StoreID || third.StoreID == second.StoreID || third.DistanceKm < second.DistanceKm {
 		t.Fatalf("want the farthest store last, got %+v %v", third, err)
 	}
-	if _, err := svc.ReserveNearest(ctx, "u4", "sweets", 1, lat, lng); !errors.Is(err, ErrSoldOut) {
+	if _, err := svc.ReserveNearest(ctx, "u4", "sweets", 1, lat, lng, ""); !errors.Is(err, ErrSoldOut) {
 		t.Fatalf("want sold out everywhere, got %v", err)
+	}
+}
+
+// A shopper whose connection drops retries "reserve at the nearest store"
+// with the same Idempotency-Key. The retry must return the first hold, not
+// take a unit at a second store, even though the first store is now sold out.
+func TestReserveNearestRetryWithSameKeyHoldsOnce(t *testing.T) {
+	svc := newTestService(t, Config{})
+	ctx := context.Background()
+	for _, s := range []string{"store-001", "store-002"} {
+		mustSeed(t, svc, s, "lamps", 1)
+	}
+	var lat, lng float64
+	if err := svc.Store().pool.QueryRow(ctx, `SELECT lat, lng FROM stores WHERE store_id = 'store-001'`).Scan(&lat, &lng); err != nil {
+		t.Fatal(err)
+	}
+	first, err := svc.ReserveNearest(ctx, "u1", "lamps", 1, lat, lng, "nearest-key-1")
+	if err != nil || first.StoreID != "store-001" || first.Replayed {
+		t.Fatalf("first call: want a fresh hold at store-001, got %+v %v", first, err)
+	}
+	retry, err := svc.ReserveNearest(ctx, "u1", "lamps", 1, lat, lng, "nearest-key-1")
+	if err != nil || retry.ID != first.ID || !retry.Replayed {
+		t.Fatalf("retry: want the same reservation replayed, got %+v %v", retry, err)
+	}
+	var available int64
+	if err := svc.Store().pool.QueryRow(ctx, `SELECT available FROM stock WHERE store_id = 'store-002' AND product_id = 'lamps'`).Scan(&available); err != nil || available != 1 {
+		t.Fatalf("store-002 must still have its unit, available = %d (%v)", available, err)
+	}
+	// A different key is a new intent and does take the other store's unit.
+	other, err := svc.ReserveNearest(ctx, "u1", "lamps", 1, lat, lng, "nearest-key-2")
+	if err != nil || other.StoreID != "store-002" || other.Replayed {
+		t.Fatalf("new key: want a hold at store-002, got %+v %v", other, err)
+	}
+}
+
+// A seed can place a new store on the map, but never moves one that
+// already has a location.
+func TestSeedFillsMissingStoreLocationOnly(t *testing.T) {
+	svc := newTestService(t, Config{})
+	ctx := context.Background()
+	at := func(store string) (lat, lng *float64) {
+		if err := svc.Store().pool.QueryRow(ctx, `SELECT lat, lng FROM stores WHERE store_id = $1`, store).Scan(&lat, &lng); err != nil {
+			t.Fatal(err)
+		}
+		return lat, lng
+	}
+	if _, err := svc.Seed(ctx, "demo-a", "diya", 3, ProductInfo{}, &StoreLocation{Lat: 12.9352, Lng: 77.6245}); err != nil {
+		t.Fatal(err)
+	}
+	if lat, lng := at("demo-a"); lat == nil || lng == nil || *lat != 12.9352 || *lng != 77.6245 {
+		t.Fatalf("new store: want 12.9352, 77.6245, got %v, %v", lat, lng)
+	}
+	if _, err := svc.Seed(ctx, "demo-a", "diya", 3, ProductInfo{}, &StoreLocation{Lat: 1, Lng: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if lat, _ := at("demo-a"); *lat != 12.9352 {
+		t.Fatalf("a located store must not move, lat = %v", *lat)
+	}
+	if _, err := svc.Seed(ctx, "demo-b", "diya", 3, ProductInfo{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if lat, _ := at("demo-b"); lat != nil {
+		t.Fatalf("a seed without a location leaves it empty, got %v", *lat)
+	}
+	if _, err := svc.Seed(ctx, "demo-b", "diya", 3, ProductInfo{}, &StoreLocation{Lat: 12.9116, Lng: 77.6474}); err != nil {
+		t.Fatal(err)
+	}
+	if lat, _ := at("demo-b"); lat == nil || *lat != 12.9116 {
+		t.Fatalf("a store without a location gets one, got %v", lat)
 	}
 }
 

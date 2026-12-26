@@ -521,11 +521,19 @@ func (s *Store) ExpireDue(ctx context.Context, limit int) ([]Reservation, error)
 
 // Seed sets a product's stock at a store to exactly units, creating the
 // store and product when needed. An existing row starts a new epoch: its
-// open reservations no longer count and can never add units back.
-func (s *Store) Seed(ctx context.Context, storeID, productID string, units int64, info ProductInfo) (Snapshot, error) {
+// open reservations no longer count and can never add units back. A given
+// location fills in a store that has none.
+func (s *Store) Seed(ctx context.Context, storeID, productID string, units int64, info ProductInfo, loc *StoreLocation) (Snapshot, error) {
+	var lat, lng *float64
+	if loc != nil {
+		lat, lng = &loc.Lat, &loc.Lng
+	}
 	var snap Snapshot
 	err := pg.InTx(ctx, s.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `INSERT INTO stores (store_id, name) VALUES ($1, $1) ON CONFLICT DO NOTHING`, storeID); err != nil {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO stores (store_id, name, lat, lng) VALUES ($1, $1, $2, $3)
+			ON CONFLICT (store_id) DO UPDATE SET lat = EXCLUDED.lat, lng = EXCLUDED.lng
+			 WHERE stores.lat IS NULL AND EXCLUDED.lat IS NOT NULL`, storeID, lat, lng); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `

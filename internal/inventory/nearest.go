@@ -51,24 +51,46 @@ type NearestResult struct {
 	Reservation
 	DistanceKm  float64     `json:"distance_km"`
 	StoresTried []Candidate `json:"stores_tried"`
+	Replayed    bool        `json:"-"`
 }
 
 // ReserveNearest reserves at the closest store with stock. Stock can sell
 // out between the lookup and the reserve, so it walks the candidates in
 // distance order; each attempt is the same atomic conditional update.
-func (s *Service) ReserveNearest(ctx context.Context, userID, productID string, qty int, lat, lng float64) (NearestResult, error) {
+//
+// The Idempotency-Key goes to every attempt. Only a successful reserve
+// stores it, so the walk can try store after store, and a retry of the
+// whole call (say, after the shopper's connection dropped) finds the key on
+// its first attempt and returns the first reservation instead of holding
+// stock at a second store.
+func (s *Service) ReserveNearest(ctx context.Context, userID, productID string, qty int, lat, lng float64, idemKey string) (NearestResult, error) {
 	cands, err := s.store.nearestWithStock(ctx, productID, qty, lat, lng, 10)
 	if err != nil {
 		return NearestResult{}, err
 	}
+	if idemKey != "" {
+		// A replay must work even when the store it reserved at has since
+		// sold out and dropped off the candidate list.
+		if res, err := s.store.byIdempotencyKey(ctx, userID, idemKey); err == nil {
+			out := NearestResult{Reservation: res, StoresTried: cands, Replayed: true}
+			for _, c := range cands {
+				if c.StoreID == res.StoreID {
+					out.DistanceKm = c.DistanceKm
+				}
+			}
+			return out, nil
+		} else if !errors.Is(err, ErrNotFound) {
+			return NearestResult{}, err
+		}
+	}
 	var tried []Candidate
 	for _, c := range cands {
 		tried = append(tried, c)
-		res, _, err := s.Reserve(ctx, ReserveInput{UserID: userID, StoreID: c.StoreID, ProductID: productID, Qty: qty})
+		res, replayed, err := s.Reserve(ctx, ReserveInput{UserID: userID, StoreID: c.StoreID, ProductID: productID, Qty: qty, IdempotencyKey: idemKey})
 		var ins *InsufficientError
 		switch {
 		case err == nil:
-			return NearestResult{Reservation: res, DistanceKm: c.DistanceKm, StoresTried: tried}, nil
+			return NearestResult{Reservation: res, DistanceKm: c.DistanceKm, StoresTried: tried, Replayed: replayed}, nil
 		case errors.Is(err, ErrSoldOut), errors.As(err, &ins):
 			continue // sold out since the lookup: try the next closest
 		default:
@@ -105,7 +127,12 @@ func (s *Service) handleReserveNearest(w http.ResponseWriter, r *http.Request) {
 		httpx.Err(w, r, http.StatusBadRequest, "INVALID_REQUEST", "lat and lng are required")
 		return
 	}
-	res, err := s.ReserveNearest(r.Context(), userID, req.ProductID, *req.Qty, *req.Lat, *req.Lng)
+	idemKey := r.Header.Get("Idempotency-Key")
+	if len(idemKey) > 255 {
+		httpx.Err(w, r, http.StatusBadRequest, "INVALID_REQUEST", "Idempotency-Key is longer than 255 characters")
+		return
+	}
+	res, err := s.ReserveNearest(r.Context(), userID, req.ProductID, *req.Qty, *req.Lat, *req.Lng, idemKey)
 	if err != nil {
 		if errors.Is(err, ErrSoldOut) {
 			httpx.Err(w, r, http.StatusConflict, "SOLD_OUT", "no store with coordinates has this product in stock")
@@ -113,6 +140,9 @@ func (s *Service) handleReserveNearest(w http.ResponseWriter, r *http.Request) {
 		}
 		s.writeError(w, r, err)
 		return
+	}
+	if res.Replayed {
+		w.Header().Set("Idempotent-Replayed", "true")
 	}
 	httpx.WriteJSON(w, http.StatusCreated, res)
 }

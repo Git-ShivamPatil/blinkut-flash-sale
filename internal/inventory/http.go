@@ -144,10 +144,11 @@ func (s *Service) handleHold(w http.ResponseWriter, r *http.Request) {
 }
 
 type seedRequest struct {
-	StoreID   string       `json:"store_id"`
-	ProductID string       `json:"product_id"`
-	Stock     *int64       `json:"stock"`
-	Product   *ProductInfo `json:"product,omitempty"`
+	StoreID   string         `json:"store_id"`
+	ProductID string         `json:"product_id"`
+	Stock     *int64         `json:"stock"`
+	Product   *ProductInfo   `json:"product,omitempty"`
+	Location  *StoreLocation `json:"store_location,omitempty"`
 }
 
 func (s *Service) handleSeed(w http.ResponseWriter, r *http.Request) {
@@ -160,11 +161,15 @@ func (s *Service) handleSeed(w http.ResponseWriter, r *http.Request) {
 		httpx.Err(w, r, http.StatusBadRequest, "INVALID_REQUEST", "store_id, product_id and stock (0 to 10,000,000) are required")
 		return
 	}
+	if !req.Location.valid() {
+		httpx.Err(w, r, http.StatusBadRequest, "INVALID_REQUEST", "store_location needs lat in [-90, 90] and lng in [-180, 180]")
+		return
+	}
 	var info ProductInfo
 	if req.Product != nil {
 		info = *req.Product
 	}
-	snap, err := s.Seed(r.Context(), req.StoreID, req.ProductID, *req.Stock, info)
+	snap, err := s.Seed(r.Context(), req.StoreID, req.ProductID, *req.Stock, info, req.Location)
 	if err != nil {
 		s.writeError(w, r, err)
 		return

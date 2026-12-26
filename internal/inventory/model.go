@@ -69,6 +69,18 @@ type ProductInfo struct {
 	IsFlash  bool   `json:"is_flash"`
 }
 
+// StoreLocation places a store on the map, for "reserve at the nearest
+// store with stock". Seeding only fills a missing location; it never moves
+// an existing store.
+type StoreLocation struct {
+	Lat float64 `json:"lat"`
+	Lng float64 `json:"lng"`
+}
+
+func (l *StoreLocation) valid() bool {
+	return l == nil || (l.Lat >= -90 && l.Lat <= 90 && l.Lng >= -180 && l.Lng <= 180)
+}
+
 // Errors returned to the API layer.
 var (
 	ErrNotFound   = errors.New("not found")

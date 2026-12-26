@@ -26,6 +26,10 @@ type evalSetupRequest struct {
 	Name    string `json:"name,omitempty"`
 	Price   int64  `json:"price,omitempty"`
 	IsFlash bool   `json:"is_flash,omitempty"`
+	// Optional store location for demos of "nearest store with stock";
+	// fills in a store that has none, never moves one.
+	Lat *float64 `json:"lat,omitempty"`
+	Lng *float64 `json:"lng,omitempty"`
 }
 
 type evalUser struct {
@@ -62,6 +66,10 @@ func (g *Gateway) handleEvalSetup(w http.ResponseWriter, r *http.Request) {
 	case req.Stock == nil || *req.Stock < 0 || *req.Stock > 10_000_000:
 		httpx.Err(w, r, http.StatusBadRequest, "INVALID_REQUEST", "stock must be between 0 and 10,000,000")
 		return
+	case (req.Lat == nil) != (req.Lng == nil),
+		req.Lat != nil && (*req.Lat < -90 || *req.Lat > 90 || *req.Lng < -180 || *req.Lng > 180):
+		httpx.Err(w, r, http.StatusBadRequest, "INVALID_REQUEST", "lat and lng go together: lat in [-90, 90], lng in [-180, 180]")
+		return
 	case req.Users != nil && (*req.Users < 0 || *req.Users > maxEvalUsers):
 		httpx.Err(w, r, http.StatusBadRequest, "INVALID_REQUEST", fmt.Sprintf("users must be between 0 and %d", maxEvalUsers))
 		return
@@ -74,6 +82,9 @@ func (g *Gateway) handleEvalSetup(w http.ResponseWriter, r *http.Request) {
 	seed := map[string]any{"store_id": req.StoreID, "product_id": req.ProductID, "stock": *req.Stock}
 	if req.Name != "" || req.Price > 0 || req.IsFlash {
 		seed["product"] = map[string]any{"name": req.Name, "price": req.Price, "is_flash": req.IsFlash}
+	}
+	if req.Lat != nil {
+		seed["store_location"] = map[string]float64{"lat": *req.Lat, "lng": *req.Lng}
 	}
 	var seeded struct {
 		Stock struct {

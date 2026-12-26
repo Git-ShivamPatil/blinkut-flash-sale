@@ -167,7 +167,7 @@ func (s *Service) HoldForCheckout(ctx context.Context, id, userID, orderID strin
 }
 
 // Seed sets stock (evaluation hook and demo data).
-func (s *Service) Seed(ctx context.Context, storeID, productID string, units int64, info ProductInfo) (Snapshot, error) {
+func (s *Service) Seed(ctx context.Context, storeID, productID string, units int64, info ProductInfo, loc *StoreLocation) (Snapshot, error) {
 	if info.Name == "" {
 		info.Name = productID
 	}
@@ -177,7 +177,7 @@ func (s *Service) Seed(ctx context.Context, storeID, productID string, units int
 	if info.Currency == "" {
 		info.Currency = "INR"
 	}
-	snap, err := s.store.Seed(ctx, storeID, productID, units, info)
+	snap, err := s.store.Seed(ctx, storeID, productID, units, info, loc)
 	if err == nil {
 		s.unitsReturned(storeID, productID)
 	}
