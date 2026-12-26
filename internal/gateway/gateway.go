@@ -107,12 +107,12 @@ func New(cfg Config, mux *http.ServeMux) *Gateway {
 	handle("POST /api/payments/webhook", g.public(l.PerIP, cfg.Checkout))
 
 	// AI ops copilot, and the cached public summary of the running system.
+	// The copilot's page itself is static, served by the edge at /ops.
 	if cfg.Ops != nil {
 		handle("POST /api/ops/ask", g.public(l.OpsPerIP, cfg.Ops))
 		handle("POST /api/ops/mcp", g.public(l.MCPPerIP, cfg.Ops))
 		handle("GET /api/ops/", g.public(l.PerIP, cfg.Ops))
 		handle("GET /api/public/stats", g.public(l.PerIP, cfg.Ops))
-		mux.Handle("GET /ops", http.RedirectHandler("/api/ops/", http.StatusFound))
 	}
 
 	// Evaluation hook.

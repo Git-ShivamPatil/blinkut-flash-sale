@@ -1,0 +1,91 @@
+{{- /* Rendered by Caddy's templates directive inside handle_errors, for
+       browsers only (API clients get JSON). Only server-made values are
+       printed raw; the requested path goes through html. */ -}}
+{{- $code := placeholder "http.error.status_code" -}}
+{{- $id := placeholder "http.error.id" -}}
+{{- $path := placeholder "http.request.orig_uri.path" -}}
+{{- $dash := hasPrefix "/grafana" $path -}}
+{{- $kind := "error" -}}
+{{- $net := "your network" -}}
+{{- if placeholder "http.request.header.Cf-Ray" }}{{ $net = "Cloudflare tunnel" }}{{ end -}}
+{{- $shown := $code -}}
+{{- if eq $code "404" }}{{ $kind = "notfound" }}{{ end -}}
+{{- if or (eq $code "502") (eq $code "503") }}{{ $kind = "down" }}{{ $shown = "503" }}{{ end -}}
+{{- if eq $code "504" }}{{ $kind = "slow" }}{{ end -}}
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>{{ if eq $kind "notfound" }}Page not found{{ else if eq $kind "slow" }}Taking too long{{ else }}It's us, not you{{ end }} · Blinkut</title>
+<link rel="icon" href="/assets/favicon.svg">
+<link rel="stylesheet" href="/assets/site.css">
+</head>
+<body data-kind="{{ $kind }}" data-retry="5">
+<header class="top"><div class="wrap">
+  <a class="brand" href="/"><img src="/assets/favicon.svg" alt="">Blinkut</a>
+  <nav aria-label="Main"><a href="/">Home</a><a href="/shop">Shop</a><a href="/ops">Copilot</a><a href="/grafana/d/blinkut-flash-sale/blinkut-flash-sale?orgId=1&amp;refresh=5s">Dashboard</a><a href="/docs">API</a></nav>
+</div></header>
+
+<main class="wrap narrow">
+{{- if eq $kind "notfound" }}
+  <p><span class="badge">HTTP 404 · Not found</span></p>
+  <h1>We couldn't find that page.</h1>
+  <p class="lede">The link may be old or mistyped. Nothing is broken, and you didn't do anything wrong.</p>
+  <div class="row" style="margin-top:18px">
+    <a class="btn" href="/">Go to the home page</a>
+    <a class="btn secondary" href="/shop">Try the flash sale</a>
+    <a class="btn secondary" href="/docs">API reference</a>
+  </div>
+  <ol class="chain" aria-label="Where the request went">
+    <li class="ok"><b>You</b><span>browser</span></li>
+    <li class="ok"><b>Internet</b><span>{{ $net }}</span></li>
+    <li class="warn"><b>Edge</b><span>Caddy: no page here</span></li>
+    <li class="idle"><b>Services</b><span>not needed</span></li>
+  </ol>
+{{- else }}
+  <p><span class="badge {{ if eq $kind "slow" }}warn{{ else }}bad{{ end }}">HTTP {{ $shown }} · {{ if eq $kind "down" }}Service unavailable{{ else if eq $kind "slow" }}Gateway timeout{{ else }}Server error{{ end }}</span></p>
+  <h1>{{ if eq $kind "slow" }}This is taking longer than it should.{{ else }}It's us, not you.{{ end }}</h1>
+  <p class="lede">{{ if $dash }}The live dashboard is restarting, so this page couldn't load. The shop and the API run separately and are not affected.{{ else if eq $kind "down" }}Part of the shop is restarting, so this page couldn't load. It usually comes back within a few seconds.{{ else if eq $kind "slow" }}A part of the shop is answering slowly right now.{{ else }}Something went wrong on our side. We've logged it.{{ end }} We'll try again for you automatically.</p>
+  <p class="lede muted">Anything you already sent is safe. Checkout uses idempotency keys, so trying again never creates a second order or charges you twice.</p>
+  <div class="state {{ if eq $kind "slow" }}warn{{ else }}bad{{ end }}" id="retry" aria-live="polite" style="margin-top:18px">
+    <p style="margin:0"><b id="retry-text">Trying again in a few seconds…</b> <span class="small muted" id="retry-count"></span></p>
+    <div class="countdown" aria-hidden="true"><i id="bar"></i></div>
+    <div class="row" style="margin-top:12px"><button class="btn" type="button" id="now">Try now</button><a class="btn secondary" href="/">Home</a></div>
+  </div>
+  <ol class="chain" aria-label="Where the request stopped">
+    <li class="ok"><b>You</b><span>browser</span></li>
+    <li class="ok"><b>Internet</b><span>{{ $net }}</span></li>
+    <li class="{{ if eq $kind "error" }}bad{{ else }}ok{{ end }}"><b>Edge</b><span>Caddy{{ if eq $kind "error" }}: failed{{ end }}</span></li>
+    <li class="{{ if eq $kind "slow" }}warn{{ else if eq $kind "down" }}bad{{ else }}idle{{ end }}"><b>{{ if $dash }}Dashboard{{ else }}API gateway{{ end }}</b><span>{{ if eq $kind "down" }}not answering{{ else if eq $kind "slow" }}too slow{{ else }}not reached{{ end }}</span></li>
+    <li class="idle"><b>{{ if $dash }}Metrics and logs{{ else }}Services{{ end }}</b><span>{{ if $dash }}Prometheus, Loki{{ else }}inventory, checkout…{{ end }}</span></li>
+  </ol>
+{{- end }}
+
+  <details class="tech" id="details" {{ if ne $kind "notfound" }}open{{ end }}>
+    <summary>Technical details</summary>
+{{- if eq $kind "notfound" }}
+    <p>The edge server (Caddy) serves a fixed set of pages: <code>/</code>, <code>/shop</code>, <code>/ops</code>, <code>/docs</code>, the dashboard under <code>/grafana/</code> and the API under <code>/api/</code>. Nothing matched this path, so it answered 404 with this page. API paths never get this page: they answer with the JSON error shape, for example <code>{"error":"NOT_FOUND"}</code>.</p>
+{{- else if eq $kind "down" }}
+    <p>Caddy could not open a connection to {{ if $dash }}Grafana{{ else }}the API gateway{{ end }}, even after retrying for 5 seconds (<code>lb_try_duration</code>), so it answered 503 with <code>Retry-After: 5</code> instead of the raw 502. This usually means the container is restarting; Docker restarts crashed services automatically (<code>restart: unless-stopped</code>). API clients get the same answer as JSON. Nothing that already succeeded is lost: committed orders and stock changes are in Postgres.</p>
+{{- else if eq $kind "slow" }}
+    <p>The upstream did not answer in time. Retrying is safe: reads have no side effects, and checkout is idempotent per <code>Idempotency-Key</code>.</p>
+{{- else }}
+    <p>Caddy hit an error while handling this request. The error id below is in the edge logs (Loki, through Alloy), so we can find exactly this request.</p>
+{{- end }}
+    <dl class="kv">
+      <dt>status</dt><dd>{{ $shown }}{{ if ne $shown $code }} (upstream gave {{ $code }}){{ end }}</dd>
+      <dt>error id</dt><dd>{{ $id }}</dd>
+      <dt>request</dt><dd>{{ html (placeholder "http.request.method") }} {{ html $path }}</dd>
+      <dt>time</dt><dd id="when" data-utc="{{ dateInZone "2006-01-02T15:04:05Z07:00" now "UTC" }}">{{ dateInZone "2006-01-02 15:04:05" now "UTC" }} UTC</dd>
+{{- if ne $kind "notfound" }}
+      <dt>retry</dt><dd>automatic, backing off 5 s → 60 s with jitter, at most 10 times</dd>
+{{- end }}
+    </dl>
+    <p class="row" style="margin-top:10px"><button class="btn small secondary" type="button" id="copy">Copy details</button></p>
+  </details>
+</main>
+<script src="/assets/js/error-page.js" defer></script>
+</body>
+</html>

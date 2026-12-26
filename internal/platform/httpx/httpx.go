@@ -191,3 +191,44 @@ func Chain(h http.Handler, mw ...func(http.Handler) http.Handler) http.Handler {
 	}
 	return h
 }
+
+// JSONFallback answers requests that no route of mux matches with the
+// contract's JSON error, instead of the mux's plain-text "404 page not
+// found" or "Method Not Allowed". A client of the API always gets the same
+// error shape, even for a typo in the path.
+//
+// The mux still decides between 404 and 405 (it knows which methods a path
+// allows); this only changes how the answer is written. A path whose only
+// method is OPTIONS (the CORS preflight catch-all) counts as not found.
+func JSONFallback(mux *http.ServeMux) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, pattern := mux.Handler(r); pattern != "" {
+			mux.ServeHTTP(w, r)
+			return
+		}
+		probe := &probeWriter{header: http.Header{}}
+		mux.ServeHTTP(probe, r)
+		allow := probe.header.Get("Allow")
+		if probe.status == http.StatusMethodNotAllowed && allow != "" && allow != http.MethodOptions {
+			w.Header().Set("Allow", allow)
+			Err(w, r, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED",
+				r.Method+" is not supported on this path; allowed: "+allow)
+			return
+		}
+		Err(w, r, http.StatusNotFound, "NOT_FOUND", "no such endpoint; the API reference is at /docs")
+	})
+}
+
+// probeWriter records what the mux would answer, and drops the body.
+type probeWriter struct {
+	header http.Header
+	status int
+}
+
+func (p *probeWriter) Header() http.Header         { return p.header }
+func (p *probeWriter) Write(b []byte) (int, error) { return len(b), nil }
+func (p *probeWriter) WriteHeader(code int) {
+	if p.status == 0 {
+		p.status = code
+	}
+}

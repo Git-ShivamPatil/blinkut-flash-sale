@@ -2,7 +2,6 @@ package ops
 
 import (
 	"context"
-	_ "embed"
 	"net/http"
 	"strings"
 	"sync"
@@ -14,18 +13,14 @@ import (
 	"github.com/Git-ShivamPatil/blinkut-flash-sale/internal/platform/httpx"
 )
 
-//go:embed copilot.html
-var copilotPage []byte
-
-// Routes registers the copilot API, its small web page and the MCP server.
+// Routes registers the copilot API and the MCP server. The copilot's web
+// page is static and served by the edge at /ops, so it loads (and explains
+// the failure) even while this service restarts.
 func (c *Copilot) Routes(mux *http.ServeMux, svcAuth *auth.Services) {
 	fromGateway := svcAuth.Require("gateway")
 	mux.Handle("POST /api/ops/ask", fromGateway(http.HandlerFunc(c.handleAsk)))
 	mux.Handle("GET /api/ops/snapshot", fromGateway(http.HandlerFunc(c.handleSnapshot)))
-	mux.Handle("GET /api/ops/", fromGateway(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write(copilotPage)
-	})))
+	mux.Handle("GET /api/ops/{$}", fromGateway(http.RedirectHandler("/ops", http.StatusFound)))
 	// Stateless streamable HTTP with JSON responses needs only POST.
 	mux.Handle("POST /api/ops/mcp", fromGateway(c.MCPHandler()))
 }

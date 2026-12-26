@@ -398,6 +398,52 @@ def test_page_api(base):
     check("CORS refuses other origins", s == 403 and "Access-Control-Allow-Origin" not in h, f"{s} {h}")
 
 
+def test_failure_answers(base):
+    print("\n== Failure answers: a page for people, the JSON shape for programs")
+    html = {"Accept": "text/html,application/xhtml+xml"}
+    s, body, h = call(base, "GET", "/no-such-page-" + uuid.uuid4().hex[:6], headers=html)
+    check("a browser asking for a missing page gets a 404 page, not plain text",
+          s == 404 and "text/html" in (h.get("Content-Type") or "") and "couldn't find" in str(body),
+          f"{s} {h.get('Content-Type')} {str(body)[:80]}")
+    check("error pages are never cached", "no-store" in (h.get("Cache-Control") or ""), str(h.get("Cache-Control")))
+    s, body, h = call(base, "GET", "/no-such-page")
+    check("a program asking for a missing page gets the JSON error shape",
+          s == 404 and isinstance(body, dict) and body.get("error") == "NOT_FOUND", f"{s} {body}")
+    s, body, _ = call(base, "GET", "/api/no-such-endpoint", headers=html)
+    check("an unknown API path is a JSON 404, even for a browser",
+          s == 404 and isinstance(body, dict) and body.get("error") == "NOT_FOUND" and body.get("correlation_id"), f"{s} {body}")
+    s, body, h = call(base, "DELETE", "/api/orders/some-order")
+    check("a wrong method is a JSON 405 with an Allow header",
+          s == 405 and isinstance(body, dict) and body.get("error") == "METHOD_NOT_ALLOWED" and "GET" in (h.get("Allow") or ""),
+          f"{s} {body} {h.get('Allow')}")
+    for path in ("/", "/shop", "/ops"):
+        s, _, h = call(base, "GET", path, headers=html)
+        check(f"page {path} is served by the edge with a content security policy",
+              s == 200 and "text/html" in (h.get("Content-Type") or "") and "default-src 'self'" in (h.get("Content-Security-Policy") or ""),
+              f"{s} {h.get('Content-Type')} {h.get('Content-Security-Policy')}")
+
+    # Reserve at the nearest store, retried with the same Idempotency-Key
+    # (the shopper's connection dropped): one hold, not two.
+    product = "near-" + uuid.uuid4().hex[:8]
+    near, far = "store-" + uuid.uuid4().hex[:8], "store-" + uuid.uuid4().hex[:8]
+    s, b1, _ = call(base, "POST", "/api/eval/setup", {"store_id": near, "product_id": product, "stock": 1, "users": 1, "lat": 12.9352, "lng": 77.6245})
+    s2, _, _ = call(base, "POST", "/api/eval/setup", {"store_id": far, "product_id": product, "stock": 1, "users": 0, "lat": 12.9116, "lng": 77.6474})
+    if s != 200 or s2 != 200:
+        check("eval setup accepts a store location", False, f"{s} {s2} {b1}")
+        return
+    tok = b1["users"][0]["token"]
+    key = "nearest-" + uuid.uuid4().hex
+    req = {"product_id": product, "qty": 1, "lat": 12.9352, "lng": 77.6245}
+    s, first, _ = call(base, "POST", "/api/cart/reserve-nearest", req, token=tok, headers={"Idempotency-Key": key})
+    check("reserve-nearest picks the closest store", s == 201 and first.get("store_id") == near, f"{s} {first}")
+    s, again, h = call(base, "POST", "/api/cart/reserve-nearest", req, token=tok, headers={"Idempotency-Key": key})
+    check("reserve-nearest retried with the same key returns the same hold",
+          s == 201 and again.get("reservation_id") == first.get("reservation_id") and h.get("Idempotent-Replayed") == "true",
+          f"{s} {again} replayed={h.get('Idempotent-Replayed')}")
+    s, a, _ = call(base, "GET", f"/api/eval/audit?store_id={far}&product_id={product}")
+    check("the retry did not take the other store's unit", s == 200 and a.get("available") == 1, f"{s} {a}")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--base", default="http://localhost:8000")
@@ -417,6 +463,7 @@ def main():
     test_catalog(base)
     test_security(base)
     test_page_api(base)
+    test_failure_answers(base)
     if args.admin_token:
         test_replay(base, args.admin_token)
     if args.slow:

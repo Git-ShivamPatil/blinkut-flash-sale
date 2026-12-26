@@ -40,8 +40,8 @@ func (w *Workers) Go(fn func()) {
 func (w *Workers) Wait() { w.wg.Wait() }
 
 // Serve runs an HTTP server for mux until ctx is cancelled. It adds
-// /healthz and /metrics and wraps everything with correlation ids, access
-// logs and RED metrics.
+// /healthz and /metrics, answers unknown routes with the JSON error shape,
+// and wraps everything with correlation ids, access logs and RED metrics.
 func Serve(ctx context.Context, service, addr string, mux *http.ServeMux, ready func(context.Context) error) error {
 	httpx.AccessLogSample = config.Float("ACCESS_LOG_SAMPLE", 1)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -62,7 +62,7 @@ func Serve(ctx context.Context, service, addr string, mux *http.ServeMux, ready 
 
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           httpx.Chain(mux, httpx.CorrelationID, func(h http.Handler) http.Handler { return httpx.Observe(service, h) }),
+		Handler:           httpx.Chain(httpx.JSONFallback(mux), httpx.CorrelationID, func(h http.Handler) http.Handler { return httpx.Observe(service, h) }),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      30 * time.Second,
