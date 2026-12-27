@@ -21,11 +21,12 @@
 <title>{{ if eq $kind "notfound" }}Page not found{{ else if eq $kind "slow" }}Taking too long{{ else }}It's us, not you{{ end }} · Blinkut</title>
 <link rel="icon" href="/assets/favicon.svg">
 <link rel="stylesheet" href="/assets/site.css">
+<link rel="stylesheet" href="/assets/app.css">
 </head>
 <body data-kind="{{ $kind }}" data-retry="5">
 <header class="top"><div class="wrap">
-  <a class="brand" href="/"><img src="/assets/favicon.svg" alt="">Blinkut</a>
-  <nav aria-label="Main"><a href="/">Home</a><a href="/shop">Shop</a><a href="/ops">Copilot</a><a href="/grafana/d/blinkut-flash-sale/blinkut-flash-sale?orgId=1&amp;refresh=5s">Dashboard</a><a href="/docs">API</a></nav>
+  <a class="brand" href="/" aria-label="Blinkut home"><span class="logo" aria-hidden="true"><svg viewBox="0 0 24 24"><path class="bolt" d="M13.5 2 5 13.5h6L10 22l9-12h-6.2z"/></svg></span><span class="word"><b>Blinkut</b><small>flash sale · live</small></span></a>
+  <nav aria-label="Main"><a href="/">Home</a><a href="/shop">Shop</a><a href="/ops">Copilot</a><a href="/dashboard">Dashboard</a><a href="/docs">API</a><a href="/events">Events</a></nav>
 </div></header>
 
 <main class="wrap narrow">

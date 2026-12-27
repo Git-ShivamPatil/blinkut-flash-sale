@@ -4,11 +4,13 @@ A festival-spike backend for 500 dark stores: **zero-oversell inventory**, a **c
 with signed payment webhooks, a **CQRS catalog** fed by events, and **spike protection**, with
 correlated logs, RED metrics and an **AI ops copilot**.
 
-- **Live link:** https://levels-magazines-marilyn-restoration.trycloudflare.com: landing page with
-  live numbers, a **shopper storefront at `/shop`** that walks a real purchase and every edge case,
-  the API reference at `/docs`, the dashboard at `/grafana/` and the copilot at `/ops`. It runs the
-  full Compose stack on the author's machine behind a Cloudflare tunnel (free hosting without a
-  card was not available); see "Deploy" for the server path.
+- **Live link:** https://albany-involving-bolt-dating.trycloudflare.com: one app with every part
+  of the project inside it: the landing page with live numbers, a **shopper storefront at `/shop`**
+  that walks a real purchase and every edge case, the copilot at `/ops`, the live dashboard at
+  `/dashboard`, the API reference at `/docs` and the event catalogue at `/events`. Nothing opens a
+  new tab, Back and Forward retrace your steps, and what you typed or chose is still there when you
+  return. It runs the full Compose stack on the author's machine behind a Cloudflare tunnel (free
+  hosting without a card was not available); see "Deploy" for the server path.
 - **Design:** [ARCHITECTURE.md](ARCHITECTURE.md) · **API:** [docs/api/openapi.yaml](docs/api/openapi.yaml) ·
   **Events:** [docs/events/asyncapi.yaml](docs/events/asyncapi.yaml)
 
@@ -41,10 +43,12 @@ open http://localhost:8000    # landing page, links to docs, dashboard and copil
 
 | URL | What |
 | --- | --- |
-| `http://localhost:8000/` | Landing page |
-| `http://localhost:8000/docs` | API reference (OpenAPI) |
-| `http://localhost:8000/grafana/` | Dashboard (anonymous, read-only) |
+| `http://localhost:8000/` | The app: landing page and the way to everything else |
+| `http://localhost:8000/shop` | Shopper storefront on the live API, with every failure on purpose |
 | `http://localhost:8000/ops` | AI ops copilot |
+| `http://localhost:8000/dashboard` | Live dashboard inside the app (Grafana at `/grafana/`, anonymous, read-only) |
+| `http://localhost:8000/docs` | API reference inside the app (Redoc at `/reference`, spec at `/openapi.yaml`) |
+| `http://localhost:8000/events` | Event catalogue (AsyncAPI at `/asyncapi.yaml`) |
 | `POST http://localhost:8000/api/ops/mcp` | MCP server (streamable HTTP) |
 | `GET http://localhost:8000/api/public/stats` | Live summary for public pages: rates, p95s, read-model lag, and a stock audit (0 oversold) |
 | `GET http://localhost:8000/api/orders/{id}/timeline` | One order's story across services (owner's token), with its correlation id |
@@ -141,7 +145,8 @@ internal/platform/   shared: auth, config, logs, HTTP, Postgres, outbox, Kafka c
 internal/<service>/  inventory, checkout, catalog, gateway, paymentmock, notification, ops
 docs/                OpenAPI and AsyncAPI
 deploy/              Caddy, Postgres init, Redpanda topics, Prometheus, Loki, Alloy, Grafana, VM bootstrap
-deploy/caddy/site/   the pages the edge serves: landing, shop, copilot, error page, shared JS and CSS
+deploy/caddy/site/   the one-page app the edge serves (app.html: every view; assets/js/app.js: the router),
+                     the error page, shared JS and CSS
 loadtest/            k6 script
 scripts/             conformance and chaos suites, dashboard generator
 ```
@@ -171,3 +176,7 @@ hand or by tests, and what was decided without AI.
 | 26 Dec | Claude Code | Shopper storefront at `/shop` and the landing page (plain words first, then technical; diagrams) | Clicked through in a browser on the live link: purchase, decline, double-click (one order), sold out → nearest store, 30-shopper race (0 oversold), broken session, phone width |
 | 26 Dec | Claude Code | Bugs the UI work exposed: reserve-nearest was not idempotent (a retry could hold stock at a second store); the catalog-lag p95 counted a rebuild's old events as lag (60 s shown, ~20 ms real) | Each reproduced first; new tests (`TestReserveNearestRetryWithSameKeyHoldsOnce`, `TestEventAgeIgnoresReplayedHistory`) and a conformance check |
 | 26 Dec | Claude Code | SOLID refactor: checkout's rules as a pure function, the saga on three interfaces with the SQL in the store; pluggable notification senders and copilot engines | 14 fake-based saga tests and 2 Postgres tests running the same steps on the real store; drills 28/28 and conformance 67/67 afterwards |
+| 27 Dec | Claude Code | One-page app: every view in one shell with History API routing, per-view scroll memory, inputs kept across views and refreshes, the dashboard and API reference embedded (framed only by this site), logos and motion | In the browser on the live link: Back/Forward through 9 steps landed on the right view and scroll position each time; the quantity, call log, copilot question and answer and the dashboard's time range survived a refresh; a purchase still confirmed; phone width |
+| 27 Dec | Claude Code | Real client addresses behind the tunnel: Caddy trusts private peers for `Cf-Connecting-Ip`, so per-IP limits apply per visitor instead of to all visitors at once | Through the tunnel the gateway saw the visitor's public address (before: one private address for everyone); a forged `X-Forwarded-For` from the internet was ignored |
+| 27 Dec | Claude Code | Copilot: "anything wrong in the last 30 minutes?" looked at only 5 minutes in the middle of that span; it now examines the whole span (capped at 24 h) | Found by asking the question on the live link; `TestResolveFocusCoversTheWholeSpan`; the live answer now covers 21:54 to 22:24 |
+| 27 Dec | Claude Code | The live link went down when the Mac slept (Cloudflare deletes an idle quick tunnel); sleep disabled with `pmset`, tunnel restarted | The new link checked from outside; conformance's rate-limit check now reports when a slow link cannot reach the limit instead of failing |

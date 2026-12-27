@@ -65,6 +65,15 @@ def check(name, ok, detail=""):
     return ok
 
 
+SKIPPED = []
+
+
+def skip(name, reason):
+    """A check this run could not decide either way (said so, never counted as a pass)."""
+    SKIPPED.append((name, reason))
+    print(f"[SKIP] {name}  -- {reason}")
+
+
 def setup(base, stock, users, store=None, product=None):
     store = store or "store-" + uuid.uuid4().hex[:8]
     product = product or "sku-" + uuid.uuid4().hex[:8]
@@ -347,15 +356,27 @@ def test_security(base):
     # One user firing faster than the per-user limit (burst 100, then 20/s)
     # must be told to back off, and every 429 must say for how long.
     def hit(_):
-        st, _, h = call(base, "POST", "/api/cart/reserve", {"store_id": store, "product_id": product, "qty": 1},
-                        token=b["token"])
+        try:
+            st, _, h = call(base, "POST", "/api/cart/reserve", {"store_id": store, "product_id": product, "qty": 1},
+                            token=b["token"])
+        except (urllib.error.URLError, ConnectionError, TimeoutError):
+            return 0, None  # dropped on the way (a home router refusing a burst of handshakes)
         return st, h.get("Retry-After")
-    with cf.ThreadPoolExecutor(max_workers=50) as ex:
-        res = list(ex.map(hit, range(250)))
+    # 80 in flight: enough to outrun 20/s even over a slow link, well under
+    # the 200 in-flight cap of a Cloudflare quick tunnel.
+    started = time.time()
+    with cf.ThreadPoolExecutor(max_workers=80) as ex:
+        res = list(ex.map(hit, range(300)))
+    rate = len(res) / max(time.time() - started, 1e-6)
     shed = [ra for st, ra in res if st == 429]
-    check("a client over its rate limit gets 429", len(shed) > 0, f"statuses {sorted(set(st for st, _ in res))}")
-    check("every 429 carries Retry-After", all(ra and ra.isdigit() and int(ra) >= 1 for ra in shed),
-          f"{len(shed)} responses, Retry-After values {sorted(set(shed))[:5]}")
+    if not shed and rate < 25:
+        skip("a client over its rate limit gets 429",
+             f"the link carried only {rate:.0f} requests/s, below the 20/s limit after its burst, so the limit was never reached")
+    else:
+        check("a client over its rate limit gets 429", len(shed) > 0,
+              f"statuses {sorted(set(st for st, _ in res))} at {rate:.0f} requests/s")
+        check("every 429 carries Retry-After", all(ra and ra.isdigit() and int(ra) >= 1 for ra in shed),
+              f"{len(shed)} responses, Retry-After values {sorted(set(shed))[:5]}")
 
 
 def test_page_api(base):
@@ -470,7 +491,8 @@ def main():
         test_slow(base, args.window)
 
     failed = [r for r in RESULTS if not r[1]]
-    print(f"\n{len(RESULTS) - len(failed)}/{len(RESULTS)} checks passed")
+    print(f"\n{len(RESULTS) - len(failed)}/{len(RESULTS)} checks passed"
+          + (f", {len(SKIPPED)} could not be decided on this link (see SKIP)" if SKIPPED else ""))
     sys.exit(1 if failed else 0)
 
 

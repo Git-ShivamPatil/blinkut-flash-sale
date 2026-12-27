@@ -11,7 +11,7 @@
 
 import { api, ApiError, newKey, serverNow, onCall } from './api.js';
 import { FAILURES, failureFor } from './failures.js';
-import { h, money, clock, time, retrying, failureCard, installOfflineBanner, sleep } from './ui.js';
+import { h, money, clock, time, retrying, failureCard, sleep } from './ui.js';
 
 const KEY = 'blinkut:shop:v1';
 const HOME = { name: 'Koramangala', lat: 12.9352, lng: 77.6245 };
@@ -29,6 +29,10 @@ const $ = (id) => document.getElementById(id);
 let st = load();
 const ui = { busy: false, watching: false, product: null, page: null, holdTimer: 0, dueTimer: 0, orderSig: '', checkingHold: false };
 
+// The call log is kept for the tab's lifetime, so it is still there after a refresh.
+const CALLS = 'blinkut:shop:calls';
+const calls = (() => { try { return JSON.parse(sessionStorage.getItem(CALLS)) || []; } catch { return []; } })();
+
 function load() {
   try { const s = JSON.parse(sessionStorage.getItem(KEY)); return s && s.v === 1 ? s : null; } catch { return null; }
 }
@@ -39,6 +43,9 @@ const asApiError = (err) => (err instanceof ApiError ? err : new ApiError({ code
 const ctx = () => ({ ttlText: '5 minutes', windowText: 'two minutes' });
 
 function msg(area, node) { $(`msg-${area}`).replaceChildren(...(node ? [node] : [])); }
+
+// Shown when the shop view opens again: refresh the shelf, nothing else.
+export function shown() { if (st && !ui.busy) loadProduct({ quiet: true }); }
 function info(title, text, tone = 'info') {
   return h('div', { class: `state ${tone}` }, h('h3', { text: title }), h('p', { text }));
 }
@@ -81,6 +88,9 @@ async function openStore() {
 }
 
 function startOver() {
+  calls.length = 0;
+  try { sessionStorage.removeItem(CALLS); } catch { /* ignore */ }
+  $('calls').replaceChildren(h('li', { class: 'muted small', text: 'No calls yet.' }));
   clearInterval(ui.holdTimer);
   clearInterval(ui.dueTimer);
   st = null;
@@ -140,6 +150,8 @@ function renderProduct() {
       : h('span', { class: 'badge ok', text: `${left} left` });
   const qty = h('select', { class: 'qty', id: 'qty', 'aria-label': 'Quantity' },
     [1, 2, 3, 4].map((n) => h('option', { value: String(n), text: `Qty ${n}`, selected: n === (st.reserveQty || 1) })));
+  // The choice is kept, so it is still selected after a refresh or a trip to another page.
+  qty.addEventListener('change', () => { st.reserveQty = Number(qty.value); st.reserveKey = null; save(); });
   const hasCart = !!(st.reservation && !st.orderId);
   const add = h('button', { class: 'btn', type: 'button', id: 'add', 'data-busy': '', 'data-blocked': String(hasCart), onclick: addToCart, text: hasCart ? 'In your cart' : 'Add to cart' });
   add.disabled = ui.busy || hasCart;
@@ -646,10 +658,8 @@ async function rush() {
 
 // ---------------------------------------------------------------- call log
 
-const calls = [];
-onCall((c) => {
-  calls.unshift(c);
-  calls.length = Math.min(calls.length, 60);
+function renderCalls() {
+  if (!calls.length) return;
   $('calls').replaceChildren(...calls.map((x) => {
     const tone = !x.status ? 'bad' : x.status < 300 ? 'ok' : x.status < 500 && x.status !== 429 ? 'warn' : x.status === 429 ? 'warn' : 'bad';
     return h('li', {},
@@ -657,7 +667,14 @@ onCall((c) => {
       h('span', { text: `${x.label}` }),
       h('span', { class: 'cid', text: `${x.method} ${x.path.split('?')[0]} · ${x.ms} ms${x.code ? ` · ${x.code}` : ''}${x.replayed ? ' · replayed' : ''}${x.correlationId ? ` · ${x.correlationId.slice(0, 13)}…` : ''}` }));
   }));
+}
+onCall((c) => {
+  calls.unshift({ label: c.label, status: c.status, code: c.code, method: c.method, path: c.path, ms: c.ms, replayed: c.replayed, correlationId: c.correlationId });
+  calls.length = Math.min(calls.length, 60);
+  try { sessionStorage.setItem(CALLS, JSON.stringify(calls)); } catch { /* storage full: the log still shows */ }
+  renderCalls();
 });
+renderCalls();
 
 // ---------------------------------------------------------------- gallery
 
@@ -676,7 +693,6 @@ function gallery() {
 
 // ---------------------------------------------------------------- boot
 
-installOfflineBanner();
 gallery();
 $('open').addEventListener('click', openStore);
 $('open').dataset.busy = '';

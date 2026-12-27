@@ -211,8 +211,9 @@ func (c *codeRecorder) WriteHeader(code int) {
 func (c *codeRecorder) Unwrap() http.ResponseWriter { return c.ResponseWriter }
 
 // clientIP returns the caller's address. Caddy, the only thing that can
-// reach the gateway, overwrites X-Forwarded-For with the real client
-// address, so the first entry can be trusted.
+// reach the gateway, sets X-Forwarded-For to the client address it
+// resolved (the tunnel's Cf-Connecting-Ip or X-Forwarded-For, believed only
+// from private peers), so the first entry can be trusted.
 func clientIP(r *http.Request) string {
 	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
 		if i := strings.IndexByte(xff, ','); i >= 0 {

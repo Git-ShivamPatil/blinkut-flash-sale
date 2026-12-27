@@ -1,17 +1,21 @@
 import { api, ApiError } from './api.js';
-import { h, failureCard, retrying, installOfflineBanner } from './ui.js';
+import { h, failureCard, retrying } from './ui.js';
 
-installOfflineBanner();
+const LAST = 'blinkut:ops:last';
 const form = document.getElementById('ask');
 const q = document.getElementById('q');
 const go = document.getElementById('go');
 const out = document.getElementById('out');
 
 document.querySelectorAll('#chips button').forEach((chip) => {
-  chip.addEventListener('click', () => { q.value = chip.textContent; form.requestSubmit(); });
+  chip.addEventListener('click', () => { q.value = chip.textContent; q.dispatchEvent(new Event('input')); form.requestSubmit(); });
 });
 
+// The last answer comes back with the page, so a trip elsewhere loses nothing.
+try { const last = JSON.parse(sessionStorage.getItem(LAST)); if (last && last.answer) render(last); } catch { /* none yet */ }
+
 function render(a) {
+  try { sessionStorage.setItem(LAST, JSON.stringify(a)); } catch { /* storage blocked */ }
   const start = a.window ? new Date(a.window.start).toLocaleTimeString() : '?';
   const end = a.window ? new Date(a.window.end).toLocaleTimeString() : '?';
   out.replaceChildren(

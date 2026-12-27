@@ -5,6 +5,17 @@
 # and the dashboard to Grafana, and turns every failure it sees into one of
 # two answers: a page that explains it and retries, for a person in a
 # browser, or the API's JSON error shape, for a program.
+{
+	servers {
+		# Requests reach Caddy through a tunnel running on this machine, so
+		# the peer is always a private address. Trust
+		# private peers to say who the real client is, so per-IP limits apply
+		# to each visitor and not to everyone at once. Public peers are never
+		# trusted, so a client cannot choose its own address.
+		trusted_proxies static private_ranges
+		client_ip_headers Cf-Connecting-Ip X-Forwarded-For
+	}
+}
 
 (base_headers) {
 	header {
@@ -43,20 +54,25 @@
 		error 404
 	}
 
-	# Pages.
-	handle / {
-		import page index.html
+	# One page, many views: every address a person can open is the same app
+	# shell, which shows the matching view. Links between views never reload
+	# the page or open a tab, and Back and Forward move between them.
+	@trailing path_regexp trailing ^/(shop|ops|dashboard|docs|events)/+$
+	redir @trailing /{re.trailing.1} 308
+	@app path / /shop /ops /dashboard /docs /events
+	handle @app {
+		import page app.html
 	}
-	handle /shop {
-		import page shop.html
-	}
-	handle /ops {
-		import page ops.html
-	}
-	handle /docs {
-		# The API reference renders with Redoc from a CDN, so it keeps the
-		# base headers without our strict content security policy.
-		import base_headers
+	# The API reference (Redoc, from a CDN) runs inside the app's API view,
+	# so it may be framed by this site and nobody else.
+	handle /reference {
+		header {
+			X-Content-Type-Options nosniff
+			Referrer-Policy strict-origin-when-cross-origin
+			X-Frame-Options SAMEORIGIN
+			Content-Security-Policy "frame-ancestors 'self'"
+			-Server
+		}
 		root * /srv/site
 		rewrite * /docs.html
 		file_server
@@ -88,7 +104,10 @@ Disallow: /grafana/
 	}
 
 	# Read-only dashboard (anonymous viewer); Grafana serves from /grafana.
+	# The app's dashboard view frames it, so only this site may.
 	handle /grafana* {
+		header X-Frame-Options SAMEORIGIN
+		header Content-Security-Policy "frame-ancestors 'self'"
 		reverse_proxy {$GRAFANA_UPSTREAM:grafana:3000} {
 			lb_try_duration 5s
 			lb_try_interval 250ms
@@ -105,6 +124,7 @@ Disallow: /grafana/
 		reverse_proxy {$GATEWAY_UPSTREAM:gateway:8080} {
 			lb_try_duration 5s
 			lb_try_interval 250ms
+			header_up X-Forwarded-For {client_ip}
 		}
 	}
 

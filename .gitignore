@@ -26,3 +26,5 @@ loadtest/results/raw/
 
 # Local data
 /data/
+
+__pycache__/

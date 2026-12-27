@@ -113,8 +113,8 @@ func NewCopilot(a *Analyzer, apiKey, model string) *Copilot {
 // Ask answers a question. It always builds the deterministic snapshot first;
 // Claude (when configured) starts from it and may drill down.
 func (c *Copilot) Ask(ctx context.Context, question string) Answer {
-	at, how := ResolveTime(question, time.Now(), c.Analyzer.Loc)
-	snap := c.Analyzer.Snapshot(ctx, at, how)
+	at, how, focus := ResolveFocus(question, time.Now(), c.Analyzer.Loc)
+	snap := c.Analyzer.SnapshotOver(ctx, at, how, focus)
 	ans := Answer{Question: question, At: snap.At, Window: snap.Focus, Snapshot: &snap,
 		Evidence: []Evidence{{Kind: "snapshot", Query: "incident_snapshot at " + snap.At.Format(time.RFC3339),
 			Summary: fmt.Sprintf("%d changed signals, %d error log groups, %d chaos markers", len(snap.Signals), len(snap.TopLogs), len(snap.Chaos))}}}

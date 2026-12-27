@@ -94,10 +94,21 @@ var counters = []counterQuery{
 
 func promDur(d time.Duration) string { return fmt.Sprintf("%ds", int(d.Seconds())) }
 
-// Snapshot analyses the moment at: focus = [at-2m, at+3m], baseline = the
+// DefaultFocus is the window examined around one moment: [at-2m, at+3m].
+func DefaultFocus(at time.Time) Window {
+	return Window{Start: at.Add(-2 * time.Minute), End: at.Add(3 * time.Minute)}
+}
+
+// Snapshot analyses the moment at: focus = DefaultFocus(at), baseline = the
 // 15 minutes before that.
 func (a *Analyzer) Snapshot(ctx context.Context, at time.Time, resolvedAs string) Snapshot {
-	focus := Window{Start: at.Add(-2 * time.Minute), End: at.Add(3 * time.Minute)}
+	return a.SnapshotOver(ctx, at, resolvedAs, DefaultFocus(at))
+}
+
+// SnapshotOver analyses a chosen focus window (for "the last 30 minutes",
+// all of them) against the 15 minutes before it. A window reaching into
+// the future is cut at now.
+func (a *Analyzer) SnapshotOver(ctx context.Context, at time.Time, resolvedAs string, focus Window) Snapshot {
 	if now := time.Now().In(a.Loc); focus.End.After(now) {
 		focus.End = now
 		if focus.End.Sub(focus.Start) < time.Minute {

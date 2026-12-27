@@ -72,6 +72,32 @@ func ResolveTime(question string, now time.Time, loc *time.Location) (time.Time,
 	return t, how
 }
 
+// maxSpan bounds "the last N hours" so one question cannot ask Prometheus
+// and Loki for weeks of data.
+const maxSpan = 24 * time.Hour
+
+// ResolveFocus is ResolveTime plus the window to examine. "The last N
+// minutes" means that whole span, up to now; any other moment gets the
+// default five minutes around it.
+func ResolveFocus(question string, now time.Time, loc *time.Location) (time.Time, string, Window) {
+	at, how := ResolveTime(question, now, loc)
+	if isoRe.FindString(question) == "" {
+		if m := agoRe.FindStringSubmatch(question); m != nil {
+			n, _ := strconv.Atoi(m[1])
+			unit := time.Minute
+			if strings.HasPrefix(strings.ToLower(m[2]), "h") {
+				unit = time.Hour
+			}
+			if span := time.Duration(n) * unit; span > 0 {
+				span = min(span, maxSpan)
+				end := now.In(loc)
+				return end.Add(-span / 2), "the last " + m[1] + " " + m[2] + "s", Window{Start: end.Add(-span), End: end}
+			}
+		}
+	}
+	return at, how, DefaultFocus(at)
+}
+
 func normalizeOffset(s string) string {
 	// Accept +0530 as well as +05:30.
 	if n := len(s); n > 5 && (s[n-5] == '+' || s[n-5] == '-') && !strings.Contains(s[n-5:], ":") {

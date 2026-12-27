@@ -1,6 +1,7 @@
-// The landing page's live parts: a health pill and the numbers from the
-// public stats endpoint. If either fails, the page says so in words and
-// keeps the recorded numbers; nothing on it depends on these calls.
+// The landing page's live part: the numbers from the public stats
+// endpoint. If the call fails, the page says so in words and keeps the
+// recorded numbers; nothing else on it depends on this call. (The health
+// light is the shell's, in the header of every view.)
 
 import { api } from './api.js';
 
@@ -13,21 +14,16 @@ const int = (v) => (v === null || v === undefined ? null : Math.round(v).toLocal
 function put(id, text, fallback = 'no data yet') {
   const el = $(id);
   if (!el) return;
-  el.textContent = text ?? fallback;
-  el.classList.toggle('na', text === null || text === undefined);
-}
-
-async function health() {
-  const dot = $('health-dot');
-  const text = $('health-text');
-  try {
-    await api('/healthz', { quiet: true, timeoutMs: 6000 });
-    dot.className = 'dot ok';
-    text.textContent = 'All systems up';
-  } catch (err) {
-    dot.className = 'dot bad';
-    text.textContent = err.code === 'OFFLINE' ? "You're offline" : "Some parts are restarting; we're on it";
+  const next = text ?? fallback;
+  el.classList.remove('skel');
+  if (el.textContent !== next && el.dataset.seen) {
+    // A changed number gives a small bump, so a live update is visible.
+    const card = el.closest('.stat');
+    if (card) { card.classList.remove('bump'); void card.offsetWidth; card.classList.add('bump'); }
   }
+  el.dataset.seen = '1';
+  el.textContent = next;
+  el.classList.toggle('na', text === null || text === undefined);
 }
 
 async function stats() {
@@ -53,7 +49,10 @@ async function stats() {
   }
 }
 
-health();
+document.querySelectorAll('#live .stat b').forEach((b) => b.classList.add('skel'));
 stats();
-setInterval(() => { if (document.visibilityState === 'visible') { health(); stats(); } }, 15000);
-addEventListener('online', () => { health(); stats(); });
+// Poll only while this view is on screen.
+const onScreen = () => document.visibilityState === 'visible' && document.body.dataset.view === 'home';
+setInterval(() => { if (onScreen()) stats(); }, 15000);
+export function shown() { stats(); }
+addEventListener('online', stats);
