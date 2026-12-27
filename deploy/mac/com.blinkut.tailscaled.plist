@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Runs Tailscale in userspace mode (no root, no VPN profile) for the
+     public Funnel link. Installed into ~/Library/LaunchAgents by
+     scripts/mac-autostart.sh, which replaces __HOME__. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key><string>com.blinkut.tailscaled</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/opt/homebrew/bin/tailscaled</string>
+		<string>--tun=userspace-networking</string>
+		<string>--statedir=__HOME__/.blinkut-tailscale</string>
+		<string>--socket=__HOME__/.blinkut-tailscale/tailscaled.sock</string>
+		<string>--port=0</string>
+	</array>
+	<key>RunAtLoad</key><true/>
+	<key>KeepAlive</key><true/>
+	<key>ThrottleInterval</key><integer>10</integer>
+	<key>StandardOutPath</key><string>__HOME__/.blinkut-tailscale/tailscaled.log</string>
+	<key>StandardErrorPath</key><string>__HOME__/.blinkut-tailscale/tailscaled.log</string>
+</dict>
+</plist>

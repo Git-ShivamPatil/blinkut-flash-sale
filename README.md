@@ -4,13 +4,16 @@ A festival-spike backend for 500 dark stores: **zero-oversell inventory**, a **c
 with signed payment webhooks, a **CQRS catalog** fed by events, and **spike protection**, with
 correlated logs, RED metrics and an **AI ops copilot**.
 
-- **Live link:** https://albany-involving-bolt-dating.trycloudflare.com: one app with every part
+- **Live link:** https://blinkut.tail6e66ba.ts.net (permanent: Tailscale Funnel; also reachable at
+  https://albany-involving-bolt-dating.trycloudflare.com): one app with every part
   of the project inside it: the landing page with live numbers, a **shopper storefront at `/shop`**
   that walks a real purchase and every edge case, the copilot at `/ops`, the live dashboard at
   `/dashboard`, the API reference at `/docs` and the event catalogue at `/events`. Nothing opens a
   new tab, Back and Forward retrace your steps, and what you typed or chose is still there when you
-  return. It runs the full Compose stack on the author's machine behind a Cloudflare tunnel (free
-  hosting without a card was not available); see "Deploy" for the server path.
+  return. It runs the full Compose stack on the author's machine (free hosting without a card was
+  not available), published by Tailscale Funnel at a fixed address and by a Cloudflare tunnel;
+  `scripts/mac-autostart.sh` makes the stack and the Funnel come back by themselves after a
+  restart. See "Deploy" for the server path.
 - **Design:** [ARCHITECTURE.md](ARCHITECTURE.md) · **API:** [docs/api/openapi.yaml](docs/api/openapi.yaml) ·
   **Events:** [docs/events/asyncapi.yaml](docs/events/asyncapi.yaml)
 
@@ -178,5 +181,6 @@ hand or by tests, and what was decided without AI.
 | 26 Dec | Claude Code | SOLID refactor: checkout's rules as a pure function, the saga on three interfaces with the SQL in the store; pluggable notification senders and copilot engines | 14 fake-based saga tests and 2 Postgres tests running the same steps on the real store; drills 28/28 and conformance 67/67 afterwards |
 | 27 Dec | Claude Code | One-page app: every view in one shell with History API routing, per-view scroll memory, inputs kept across views and refreshes, the dashboard and API reference embedded (framed only by this site), logos and motion | In the browser on the live link: Back/Forward through 9 steps landed on the right view and scroll position each time; the quantity, call log, copilot question and answer and the dashboard's time range survived a refresh; a purchase still confirmed; phone width |
 | 27 Dec | Claude Code | Real client addresses behind the tunnel: Caddy trusts private peers for `Cf-Connecting-Ip`, so per-IP limits apply per visitor instead of to all visitors at once | Through the tunnel the gateway saw the visitor's public address (before: one private address for everyone); a forged `X-Forwarded-For` from the internet was ignored |
+| 27 Dec | Claude Code | A permanent live link: Tailscale Funnel (userspace, no root) at https://blinkut.tail6e66ba.ts.net, plus LaunchAgents so Colima and the Funnel come back after a restart (`scripts/mac-autostart.sh`, `deploy/mac/`) | From outside: every view 200, the 404 page, CSP headers, and a full purchase to CONFIRMED through the new link; the Funnel came back on the same address after tailscaled was restarted under launchd |
 | 27 Dec | Claude Code | Copilot: "anything wrong in the last 30 minutes?" looked at only 5 minutes in the middle of that span; it now examines the whole span (capped at 24 h) | Found by asking the question on the live link; `TestResolveFocusCoversTheWholeSpan`; the live answer now covers 21:54 to 22:24 |
 | 27 Dec | Claude Code | The live link went down when the Mac slept (Cloudflare deletes an idle quick tunnel); sleep disabled with `pmset`, tunnel restarted | The new link checked from outside; conformance's rate-limit check now reports when a slow link cannot reach the limit instead of failing |

@@ -7,6 +7,8 @@
 # (port 8000), keeps the Mac awake while the tunnel runs, and prints the
 # public URL. A quick tunnel's URL changes every time it starts, so after a
 # reboot the live link is different: run this only when the old link is gone.
+# The permanent link is Tailscale Funnel (https://blinkut.tail6e66ba.ts.net);
+# scripts/mac-autostart.sh keeps it and the stack coming back by themselves.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 LOG="$HOME/.cloudflared-blinkut.log"
