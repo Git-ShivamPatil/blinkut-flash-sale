@@ -120,7 +120,7 @@ suites on every push (`.github/workflows/ci.yml`).
   reserve 2.5 ms, checkout 8.0 ms, catalog 1.0 ms (Prometheus). Only the browse threshold
   (p95 < 150 ms, set for a direct connection) was crossed. An earlier run the same evening
   (12,695 requests, 0 errors, oversell 0) saw a 1.2 s client p95 from a slower tunnel route.
-- Conformance through the live link: 67/67 (26 Dec, after the failure-page and SOLID changes).
+- Conformance through the live link: 65/65 (27 Dec 22:28 IST, after the one-page app and the client-address change; 67/67 on 26 Dec after the failure-page and SOLID changes).
 - Failure drills after the checkout refactor: 28/28 (Kafka, Redis, Postgres and the payment
   provider each knocked out during live purchases).
 
