@@ -173,6 +173,7 @@ function go(url) {
   const same = url.pathname === location.pathname && url.search === location.search;
   if (same && !url.hash) {
     // The view you are on: back to its top, like tapping an app's tab again.
+    if (location.hash) history.replaceState(history.state, '', url.pathname + url.search);
     window.scrollTo({ top: 0, behavior: reduceMotion ? 'auto' : 'smooth' });
     return;
   }

@@ -50,7 +50,8 @@ async function load() {
     list.replaceChildren(...msgs.map((m) => h('div', { class: 'card' },
       h('b', { text: m.name || m.id }),
       h('span', { style: 'display:block;color:var(--fg);margin:2px 0 4px', text: m.title }),
-      h('span', { text: m.summary }),
+      // `name` in a summary is a field or value: shown as code, never as HTML.
+      h('span', {}, ...m.summary.split('`').map((s, i) => (i % 2 ? h('code', { text: s }) : s))),
       h('p', { class: 'small', style: 'margin:8px 0 0' }, ...m.topics.map((t) => h('span', { class: 'badge info', style: 'margin-right:6px', text: t }))))));
   } catch (err) {
     list.replaceChildren(failureCard(err instanceof ApiError ? err : new ApiError({ code: 'NETWORK' }), { actions: [{ label: 'Try again', primary: true, onClick: load }] }));
