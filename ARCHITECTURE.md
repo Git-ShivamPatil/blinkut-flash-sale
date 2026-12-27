@@ -326,3 +326,26 @@ the tab is hidden, and give up after a bounded number of tries. Every write carr
 idempotency key made once per intent and reused on each retry, so a retry can never buy
 twice. Countdowns use the server's clock (from the `Date` header), so a phone with a wrong
 clock still shows the right time left on its hold.
+
+## 16. One link, one app
+
+Everything a person can open is one page (`deploy/caddy/site/app.html`) with six views: home,
+shop, copilot, dashboard, API reference and event catalogue. Caddy answers `/`, `/shop`, `/ops`,
+`/dashboard`, `/docs` and `/events` with that page, so any address can be opened, bookmarked or
+refreshed directly, and the router (`assets/js/app.js`) shows the matching view.
+
+| Concern | Choice | Why |
+| --- | --- | --- |
+| Moving between views | History API (`pushState`, `popstate`), real paths, no hash routing | Back and Forward walk the person's own path; every view has a shareable address |
+| Scroll | `history.scrollRestoration = 'manual'`; each history entry stores its scroll, each view remembers its own | Back lands where you were; the tab bar behaves like an app's tabs, and tapping the current tab goes to the top |
+| Inputs and choices | Views are hidden, never destroyed; the shop session and call log in `sessionStorage`; marked fields (`data-persist`) in `localStorage` | Nothing to re-enter after visiting another view or refreshing; the session (tokens) dies with the tab |
+| Dashboard and API reference | Same-origin iframes of Grafana (kiosk) and Redoc; their address is saved, so the time range survives a refresh | One link for everything; Grafana and `/reference` send `X-Frame-Options: SAMEORIGIN` and `frame-ancestors 'self'`, so no other site can frame them |
+| Cost of a hidden dashboard | Unloaded after 60 s out of sight, reopened at the same address | A hidden Grafana still queries Prometheus every 5 s per open tab |
+| Loading | Each view's script is fetched in the background after the first view is ready; a view that fails to load says so and retries | First clicks are instant; a dropped connection is a message, not a dead button |
+| Motion | Short entrance and hover motion, a moving diagram; all of it off for `prefers-reduced-motion` | Feedback without making anyone wait |
+
+Client addresses behind the tunnel: the tunnel reaches Caddy from a private address, so Caddy
+trusts private peers (`trusted_proxies static private_ranges`) to name the client in
+`Cf-Connecting-Ip`, and sets `X-Forwarded-For` to that address for the gateway. Per-IP limits
+therefore apply per visitor. A request from the internet cannot choose its address: Cloudflare
+overwrites `Cf-Connecting-Ip`, and a public peer is never trusted.
